@@ -1,0 +1,3 @@
+# C-Runtime statisch einbinden -> keine VC++-Redistributables nötig
+[target.'cfg(target_os = "windows")']
+rustflags = ["-C", "target-feature=+crt-static"]
