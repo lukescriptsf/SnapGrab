@@ -1,7 +1,8 @@
+use crate::theme;
 use std::ffi::c_void;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HANDLE, HINSTANCE, HWND, LPARAM, WPARAM};
-use windows::Win32::Graphics::Gdi::{GetStockObject, DEFAULT_GUI_FONT};
+use windows::Win32::Graphics::Gdi::HFONT;
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
 };
@@ -12,6 +13,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 pub const WM_TRAY: u32 = WM_APP + 1;
 pub const WM_OCR_DONE: u32 = WM_APP + 2;
 pub const WM_REGION_DONE: u32 = WM_APP + 3;
+pub const WM_RELOAD_CFG: u32 = WM_APP + 4;
 
 /// UTF-16 mit abschließender Null.
 pub fn wide(s: &str) -> Vec<u16> {
@@ -58,14 +60,13 @@ pub fn set_text(h: HWND, s: &str) {
     }
 }
 
-pub fn set_font(h: HWND) {
+pub fn set_font(h: HWND, f: HFONT) {
     unsafe {
-        let f = GetStockObject(DEFAULT_GUI_FONT);
         SendMessageW(h, WM_SETFONT, WPARAM(f.0 as usize), LPARAM(1));
     }
 }
 
-/// Erzeugt ein Kind-Fenster (Button, Edit, Static …) mit Standardschrift.
+/// Erzeugt ein Kind-Fenster (Button, Edit, Static …) mit moderner UI-Schrift.
 pub fn child(parent: HWND, class: PCWSTR, text: &str, style: WINDOW_STYLE, id: usize) -> HWND {
     unsafe {
         let hinst: HINSTANCE = GetModuleHandleW(None).map(|m| m.into()).unwrap_or_default();
@@ -85,7 +86,7 @@ pub fn child(parent: HWND, class: PCWSTR, text: &str, style: WINDOW_STYLE, id: u
             None,
         )
         .unwrap_or_default();
-        set_font(h);
+        set_font(h, theme::font_ui());
         h
     }
 }
@@ -116,6 +117,6 @@ pub fn set_clipboard(hwnd: HWND, text: &str) -> bool {
     }
 }
 
-pub const STYLE_PUSH: WINDOW_STYLE = WINDOW_STYLE(BS_PUSHBUTTON as u32);
-pub const STYLE_CHECK: WINDOW_STYLE = WINDOW_STYLE(BS_AUTOCHECKBOX as u32);
+pub const STYLE_OWNER: WINDOW_STYLE = WINDOW_STYLE(BS_OWNERDRAW as u32);
 pub const STYLE_EDIT: WINDOW_STYLE = WINDOW_STYLE((ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32);
+pub const STYLE_EDIT_SINGLE: WINDOW_STYLE = WINDOW_STYLE(ES_AUTOHSCROLL as u32);

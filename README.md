@@ -10,7 +10,8 @@ Winziges OCR-Tool für Windows 10/11 in **Rust**: Text aus Screenshots erkennen 
 - **Vorschau**: nach dem Markieren öffnet sich ein Fenster mit Ausschnitt und Text – Text markieren und gezielt kopieren
 - Nutzt die eingebaute Windows-OCR (offline), kleine Ausschnitte werden automatisch vergrößert
 - Autostart per Tray-Menü
-- Release-EXE ca. 300–600 KB, RAM im Leerlauf wenige MB
+- Modernes Design mit **Hell-, Dunkel- und System-Modus** (umschaltbar in den Einstellungen und im Tray-Menü)
+- Release-EXE bleibt winzig (reine Win32-UI ohne schwere GUI-Bibliotheken), RAM im Leerlauf wenige MB
 
 ## Standard-Shortcuts
 | Shortcut | Aktion |
@@ -30,13 +31,16 @@ Tray → *Konfiguration öffnen …* (Datei `%AppData%\SnapGrab\config.txt`), be
 ```
 language = de
 notify = true
+theme = system
 hotkey = Ctrl+Shift+X = region
+hotkey = Ctrl+Shift+P = preview
+hotkey = Ctrl+Shift+O = viewer
 hotkey = Ctrl+Alt+T = region_line
 hotkey = F9 = fullscreen
 ```
-Aktionen: `region`, `region_line`, `preview`, `viewer`, `fullscreen`, `window`. Modifier: `Ctrl`, `Alt`, `Shift`, `Win`.
+Aktionen: `region`, `region_line`, `preview`, `viewer`, `fullscreen`, `window`. Modifier: `Ctrl`, `Alt`, `Shift`, `Win`. Design (`theme`): `system`, `light` oder `dark`.
 
-> Eine grafische Einstellungsoberfläche gibt es bewusst (noch) nicht, um die EXE klein zu halten.
+Darstellung (Hell/Dunkel/System), OCR-Sprache, Benachrichtigungen und Autostart lassen sich auch bequem im Einstellungsfenster (*Tray → Einstellungen …*) anpassen.
 
 ## Bauen
 Voraussetzung: [Rust](https://rustup.rs) unter Windows (MSVC-Toolchain).

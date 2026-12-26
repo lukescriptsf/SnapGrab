@@ -19,10 +19,36 @@ pub struct Hotkey {
     pub label: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ThemeMode {
+    System,
+    Light,
+    Dark,
+}
+
+impl ThemeMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ThemeMode::System => "system",
+            ThemeMode::Light => "light",
+            ThemeMode::Dark => "dark",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ThemeMode::System => "System",
+            ThemeMode::Light => "Hell",
+            ThemeMode::Dark => "Dunkel",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub language: String,
     pub notify: bool,
+    pub theme: ThemeMode,
     pub hotkeys: Vec<Hotkey>,
 }
 
@@ -34,6 +60,8 @@ pub const DEFAULT_CONFIG: &str = "\
 language =
 # Benachrichtigung nach dem Kopieren anzeigen (true/false)
 notify = true
+# Design: system, light oder dark
+theme = system
 
 # Shortcuts: hotkey = <Kombination> = <Aktion>
 # Modifier: Ctrl, Alt, Shift, Win   Tasten: A-Z, 0-9, F1-F24, Space, Enter, Tab, Esc, Print
@@ -95,12 +123,78 @@ pub fn notify_enabled() -> bool {
     CURRENT.with(|x| x.borrow().as_ref().map(|c| c.notify).unwrap_or(true))
 }
 
+pub fn theme_mode() -> ThemeMode {
+    CURRENT.with(|x| x.borrow().as_ref().map(|c| c.theme).unwrap_or(ThemeMode::System))
+}
+
+pub fn set_theme_mode(m: ThemeMode) {
+    CURRENT.with(|x| {
+        if let Some(c) = x.borrow_mut().as_mut() {
+            c.theme = m;
+        }
+    });
+}
+
+pub fn current_config() -> Config {
+    CURRENT
+        .with(|x| x.borrow().clone())
+        .unwrap_or_else(|| parse("").0)
+}
+
 pub fn hotkey_action(idx: usize) -> Option<Action> {
     CURRENT.with(|x| x.borrow().as_ref().and_then(|c| c.hotkeys.get(idx).map(|h| h.action)))
 }
 
+/// Aktualisiert einen einzelnen Schlüssel in `config.txt`, ohne Kommentare oder Hotkeys zu überschreiben.
+pub fn update_value(key: &str, value: &str) {
+    let path = config_path();
+    if !path.exists() {
+        let _ = std::fs::create_dir_all(config_dir());
+        let _ = std::fs::write(&path, DEFAULT_CONFIG);
+    }
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| DEFAULT_CONFIG.to_string());
+    let key_lower = key.to_ascii_lowercase();
+    let new_line = format!("{key} = {value}");
+    let mut lines: Vec<String> = text.lines().map(|l| l.to_string()).collect();
+    let mut replaced = false;
+    for line in &mut lines {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some((k, _)) = trimmed.split_once('=') {
+            if k.trim().to_ascii_lowercase() == key_lower {
+                *line = new_line.clone();
+                replaced = true;
+                break;
+            }
+        }
+    }
+    if !replaced {
+        // Nach den einleitenden Kommentaren einfügen
+        let insert_at = lines
+            .iter()
+            .position(|l| {
+                let t = l.trim();
+                !t.is_empty() && !t.starts_with('#')
+            })
+            .unwrap_or(lines.len());
+        lines.insert(insert_at, new_line);
+    }
+    let mut out = lines.join("\n");
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    let _ = std::fs::write(&path, out);
+}
+
 pub fn parse(text: &str) -> (Config, Vec<String>) {
-    let mut cfg = Config { language: String::new(), notify: true, hotkeys: Vec::new() };
+    let mut cfg = Config {
+        language: String::new(),
+        notify: true,
+        theme: ThemeMode::System,
+        hotkeys: Vec::new(),
+    };
     let mut warnings = Vec::new();
 
     for (n, raw) in text.lines().enumerate() {
@@ -116,6 +210,12 @@ pub fn parse(text: &str) -> (Config, Vec<String>) {
         match key.as_str() {
             "language" => cfg.language = value.to_string(),
             "notify" => cfg.notify = !matches!(value.to_ascii_lowercase().as_str(), "false" | "0" | "no" | "nein"),
+            "theme" => match value.to_ascii_lowercase().as_str() {
+                "light" | "hell" => cfg.theme = ThemeMode::Light,
+                "dark" | "dunkel" => cfg.theme = ThemeMode::Dark,
+                "system" | "" => cfg.theme = ThemeMode::System,
+                other => warnings.push(format!("Zeile {}: unbekanntes Design '{}'", n + 1, other)),
+            },
             "hotkey" => {
                 let Some((combo, act)) = value.rsplit_once('=') else {
                     warnings.push(format!("Zeile {}: Aktion fehlt", n + 1));

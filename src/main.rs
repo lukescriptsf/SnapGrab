@@ -8,18 +8,20 @@ mod job;
 mod ocr;
 mod overlay;
 mod preview;
+mod settings;
+mod theme;
 mod tray;
 mod util;
 mod viewer;
 
-use config::Action;
+use config::{Action, ThemeMode};
 use job::Target;
 use std::cell::Cell;
 use std::ffi::c_void;
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 use std::time::Duration;
-use util::{set_clipboard, WM_OCR_DONE, WM_REGION_DONE, WM_TRAY};
+use util::{set_clipboard, WM_OCR_DONE, WM_REGION_DONE, WM_RELOAD_CFG, WM_TRAY};
 use windows::core::w;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
@@ -114,7 +116,9 @@ fn reload_config(hwnd: HWND, announce: bool) {
     }
     HOTKEY_COUNT.with(|c| c.set(cfg.hotkeys.len()));
     let n = cfg.hotkeys.len();
+    let mode = cfg.theme;
     config::set_current(cfg);
+    apply_theme_all(mode);
 
     if !problems.is_empty() {
         tray::balloon(hwnd, "SnapGrab – Konfiguration", &problems.join("\n"));
@@ -169,7 +173,20 @@ fn trigger(action: Action, delay_ms: u64) {
     }
 }
 
-fn autostart_enabled() -> bool {
+pub fn apply_theme_all(mode: ThemeMode) {
+    theme::set_mode(mode);
+    viewer::apply_theme();
+    preview::apply_theme();
+    settings::apply_theme();
+}
+
+fn set_theme_and_save(mode: ThemeMode) {
+    config::update_value("theme", mode.as_str());
+    config::set_theme_mode(mode);
+    apply_theme_all(mode);
+}
+
+pub fn autostart_enabled() -> bool {
     Command::new("reg")
         .args(["query", RUN_KEY, "/v", "SnapGrab"])
         .creation_flags(CREATE_NO_WINDOW)
@@ -178,8 +195,8 @@ fn autostart_enabled() -> bool {
         .unwrap_or(false)
 }
 
-fn toggle_autostart() {
-    let _ = if autostart_enabled() {
+pub fn set_autostart(enable: bool) {
+    let _ = if !enable {
         Command::new("reg")
             .args(["delete", RUN_KEY, "/v", "SnapGrab", "/f"])
             .creation_flags(CREATE_NO_WINDOW)
@@ -193,6 +210,10 @@ fn toggle_autostart() {
     };
 }
 
+fn toggle_autostart() {
+    set_autostart(!autostart_enabled());
+}
+
 unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_HOTKEY => {
@@ -204,7 +225,7 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
         WM_TRAY => {
             match (lparam.0 & 0xFFFF) as u32 {
                 WM_LBUTTONUP => trigger(Action::Region, 0),
-                WM_RBUTTONUP => tray::show_menu(hwnd, autostart_enabled()),
+                WM_RBUTTONUP => tray::show_menu(hwnd, autostart_enabled(), config::theme_mode()),
                 _ => {}
             }
             LRESULT(0)
@@ -217,6 +238,10 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                 tray::ID_FULLSCREEN => trigger(Action::FullScreen, 200),
                 tray::ID_WINDOW => trigger(Action::Window, 200),
                 tray::ID_VIEWER => trigger(Action::Viewer, 0),
+                tray::ID_SETTINGS => settings::open(hwnd),
+                tray::ID_THEME_SYSTEM => set_theme_and_save(ThemeMode::System),
+                tray::ID_THEME_LIGHT => set_theme_and_save(ThemeMode::Light),
+                tray::ID_THEME_DARK => set_theme_and_save(ThemeMode::Dark),
                 tray::ID_OPEN_CONFIG => {
                     let _ = config::load(); // legt Datei bei Bedarf an
                     let _ = Command::new("notepad").arg(config::config_path()).spawn();
@@ -276,6 +301,10 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                     }
                 }
             }
+            LRESULT(0)
+        }
+        WM_RELOAD_CFG => {
+            reload_config(hwnd, true);
             LRESULT(0)
         }
         WM_DESTROY => {

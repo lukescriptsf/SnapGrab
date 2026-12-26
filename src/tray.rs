@@ -1,3 +1,4 @@
+use crate::config::ThemeMode;
 use crate::util::{copy_wide, WM_TRAY};
 use windows::core::w;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, POINT, WPARAM};
@@ -16,6 +17,10 @@ pub const ID_AUTOSTART: usize = 7;
 pub const ID_EXIT: usize = 8;
 pub const ID_PREVIEW: usize = 9;
 pub const ID_VIEWER: usize = 10;
+pub const ID_SETTINGS: usize = 11;
+pub const ID_THEME_SYSTEM: usize = 12;
+pub const ID_THEME_LIGHT: usize = 13;
+pub const ID_THEME_DARK: usize = 14;
 
 /// Erzeugt ein 32x32-Icon (blaues Quadrat mit weißem „T“) ohne externe Ressourcen.
 pub fn make_icon() -> HICON {
@@ -33,7 +38,7 @@ pub fn make_icon() -> HICON {
             }
             let bar = (8..13).contains(&y) && (7..25).contains(&x);
             let stem = (13..26).contains(&y) && (14..18).contains(&x);
-            let (b, g, r) = if bar || stem { (255, 255, 255) } else { (0xD7, 0x78, 0x00) };
+            let (b, g, r) = if bar || stem { (255, 255, 255) } else { (0xEB, 0x63, 0x42) };
             xor[i] = b;
             xor[i + 1] = g;
             xor[i + 2] = r;
@@ -83,7 +88,7 @@ pub fn balloon(hwnd: HWND, title: &str, text: &str) {
     }
 }
 
-pub fn show_menu(hwnd: HWND, autostart: bool) {
+pub fn show_menu(hwnd: HWND, autostart: bool, current_theme: ThemeMode) {
     unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
         let _ = AppendMenuW(menu, MF_STRING, ID_REGION, w!("Bereich markieren && kopieren"));
@@ -93,6 +98,18 @@ pub fn show_menu(hwnd: HWND, autostart: bool) {
         let _ = AppendMenuW(menu, MF_STRING, ID_WINDOW, w!("Aktives Fenster scannen"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, ID_VIEWER, w!("Hauptfenster (Bilder/PDFs) …"));
+        let _ = AppendMenuW(menu, MF_STRING, ID_SETTINGS, w!("Einstellungen …"));
+
+        if let Ok(sub) = CreatePopupMenu() {
+            let f = |m: ThemeMode| {
+                if current_theme == m { MF_STRING | MF_CHECKED } else { MF_STRING }
+            };
+            let _ = AppendMenuW(sub, f(ThemeMode::System), ID_THEME_SYSTEM, w!("System"));
+            let _ = AppendMenuW(sub, f(ThemeMode::Light), ID_THEME_LIGHT, w!("Hell"));
+            let _ = AppendMenuW(sub, f(ThemeMode::Dark), ID_THEME_DARK, w!("Dunkel"));
+            let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, w!("Design"));
+        }
+
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, ID_OPEN_CONFIG, w!("Konfiguration öffnen …"));
         let _ = AppendMenuW(menu, MF_STRING, ID_RELOAD, w!("Konfiguration neu laden"));

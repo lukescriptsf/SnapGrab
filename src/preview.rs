@@ -1,6 +1,7 @@
 //! Vorschaufenster: zeigt den markierten Ausschnitt und den erkannten Text (markier- und kopierbar).
 
 use crate::gfx::{draw_fit, make_bitmap};
+use crate::theme;
 use crate::util::*;
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
@@ -17,7 +18,11 @@ const ID_COPY_SEL: usize = 202;
 const ID_CLOSE: usize = 203;
 const ID_SINGLE: usize = 204;
 const ID_EDIT: usize = 205;
-const THUMB_H: i32 = 150;
+
+const PAD: i32 = 18;
+const HEADER_H: i32 = 42;
+const THUMB_H: i32 = 160;
+const BAR_H: i32 = 56;
 
 struct Preview {
     hwnd: isize,
@@ -25,6 +30,8 @@ struct Preview {
     chk: isize,
     thumb: Option<(HBITMAP, i32, i32)>,
     original: String,
+    single_line: bool,
+    status: String,
     kids: [isize; 3],
 }
 
@@ -35,6 +42,13 @@ thread_local! {
 
 fn h(v: isize) -> HWND {
     HWND(v as *mut c_void)
+}
+
+pub fn apply_theme() {
+    let hw = PREVIEW.with(|p| p.try_borrow().ok().and_then(|g| g.as_ref().map(|x| x.hwnd)));
+    if let Some(hw) = hw {
+        theme::refresh_window(h(hw));
+    }
 }
 
 pub fn show(thumb: Option<(Vec<u8>, i32, i32)>, text: &str) {
@@ -58,7 +72,7 @@ pub fn show(thumb: Option<(Vec<u8>, i32, i32)>, text: &str) {
                 lpfnWndProc: Some(wndproc),
                 hInstance: hinst,
                 hCursor: LoadCursorW(HINSTANCE::default(), IDC_ARROW).unwrap_or_default(),
-                hbrBackground: HBRUSH((COLOR_BTNFACE.0 + 1) as usize as *mut c_void),
+                hbrBackground: HBRUSH::default(),
                 lpszClassName: w!("SnapGrabPreview"),
                 ..Default::default()
             };
@@ -66,8 +80,8 @@ pub fn show(thumb: Option<(Vec<u8>, i32, i32)>, text: &str) {
             REGISTERED.with(|r| r.set(true));
         }
 
-        let x = (GetSystemMetrics(SM_CXSCREEN) - 680) / 2;
-        let y = (GetSystemMetrics(SM_CYSCREEN) - 600) / 2;
+        let x = (GetSystemMetrics(SM_CXSCREEN) - 700) / 2;
+        let y = (GetSystemMetrics(SM_CYSCREEN) - 640) / 2;
         let Ok(hwnd) = CreateWindowExW(
             WS_EX_TOPMOST,
             w!("SnapGrabPreview"),
@@ -75,8 +89,8 @@ pub fn show(thumb: Option<(Vec<u8>, i32, i32)>, text: &str) {
             WS_OVERLAPPEDWINDOW,
             x.max(0),
             y.max(0),
-            680,
-            600,
+            700,
+            640,
             HWND::default(),
             HMENU::default(),
             hinst,
@@ -85,21 +99,23 @@ pub fn show(thumb: Option<(Vec<u8>, i32, i32)>, text: &str) {
             return;
         };
 
-        let edit = child(
-            hwnd,
-            w!("EDIT"),
-            "",
-            WS_VSCROLL | WS_BORDER | STYLE_EDIT,
-            ID_EDIT,
-        );
+        theme::apply_titlebar(hwnd);
+
+        let edit = child(hwnd, w!("EDIT"), "", WS_VSCROLL | STYLE_EDIT, ID_EDIT);
+        set_font(edit, theme::font_mono());
         SendMessageW(edit, EM_LIMITTEXT, WPARAM(0x7FFF_FFFE), LPARAM(0));
-        let copy_all = child(hwnd, w!("BUTTON"), "Alles kopieren", STYLE_PUSH, ID_COPY_ALL);
-        let copy_sel = child(hwnd, w!("BUTTON"), "Auswahl kopieren", STYLE_PUSH, ID_COPY_SEL);
-        let close = child(hwnd, w!("BUTTON"), "Schließen", STYLE_PUSH, ID_CLOSE);
-        let chk = child(hwnd, w!("BUTTON"), "Als eine Zeile", STYLE_CHECK, ID_SINGLE);
+        let copy_all = child(hwnd, w!("BUTTON"), "Alles kopieren", STYLE_OWNER, ID_COPY_ALL);
+        let copy_sel = child(hwnd, w!("BUTTON"), "Auswahl kopieren", STYLE_OWNER, ID_COPY_SEL);
+        let close = child(hwnd, w!("BUTTON"), "Schließen", STYLE_OWNER, ID_CLOSE);
+        let chk = child(hwnd, w!("BUTTON"), "Als eine Zeile", STYLE_OWNER, ID_SINGLE);
 
         set_text(edit, &to_crlf(text));
         let thumb = thumb.map(|(px, tw, th)| (make_bitmap(&px, tw, th), tw, th));
+        let status = if text.trim().is_empty() {
+            "Kein Text erkannt".to_string()
+        } else {
+            String::new()
+        };
 
         PREVIEW.with(|p| {
             *p.borrow_mut() = Some(Preview {
@@ -108,6 +124,8 @@ pub fn show(thumb: Option<(Vec<u8>, i32, i32)>, text: &str) {
                 chk: chk.0 as isize,
                 thumb,
                 original: text.to_string(),
+                single_line: false,
+                status,
                 kids: [copy_all.0 as isize, copy_sel.0 as isize, close.0 as isize],
             });
         });
@@ -128,8 +146,17 @@ fn cleanup(p: &Preview) {
 
 fn mv(hw: isize, x: i32, y: i32, w: i32, hh: i32) {
     unsafe {
-        let _ = MoveWindow(h(hw), x, y, w, hh, TRUE);
+        let _ = MoveWindow(h(hw), x, y, w.max(10), hh.max(10), TRUE);
     }
+}
+
+fn thumb_card_rect(cw: i32) -> RECT {
+    RECT { left: PAD, top: PAD + HEADER_H, right: cw - PAD, bottom: PAD + HEADER_H + THUMB_H }
+}
+
+fn edit_card_rect(cw: i32, ch: i32) -> RECT {
+    let top = PAD + HEADER_H + THUMB_H + 12;
+    RECT { left: PAD, top, right: cw - PAD, bottom: ch - BAR_H }
 }
 
 fn layout(hwnd: HWND) {
@@ -142,29 +169,60 @@ fn layout(hwnd: HWND) {
         let _ = GetClientRect(hwnd, &mut rc);
     }
     let (cw, ch) = (rc.right, rc.bottom);
-    mv(edit, 8, THUMB_H + 16, cw - 16, ch - THUMB_H - 16 - 52);
-    let y = ch - 42;
-    mv(kids[0], 8, y, 110, 30);
-    mv(kids[1], 124, y, 130, 30);
-    mv(kids[2], 260, y, 90, 30);
-    mv(chk, 362, y + 5, 130, 20);
+    let ec = edit_card_rect(cw, ch);
+    mv(edit, ec.left + 14, ec.top + 12, ec.right - ec.left - 24, ec.bottom - ec.top - 24);
+    let y = ch - BAR_H + 10;
+    mv(kids[0], PAD, y, 134, 36);
+    mv(kids[1], PAD + 144, y, 146, 36);
+    mv(kids[2], PAD + 300, y, 100, 36);
+    mv(chk, PAD + 414, y + 4, 150, 28);
 }
 
-fn is_checked(chk: isize) -> bool {
-    unsafe { SendMessageW(h(chk), BM_GETCHECK, WPARAM(0), LPARAM(0)).0 == 1 }
+fn set_status(hwnd: HWND, s: &str) {
+    PREVIEW.with(|p| {
+        if let Ok(mut g) = p.try_borrow_mut() {
+            if let Some(pv) = g.as_mut() {
+                pv.status = s.to_string();
+            }
+        }
+    });
+    let mut rc = RECT::default();
+    unsafe {
+        let _ = GetClientRect(hwnd, &mut rc);
+        let st = RECT { left: PAD + 560, top: rc.bottom - BAR_H, right: rc.right - PAD, bottom: rc.bottom };
+        let _ = InvalidateRect(hwnd, Some(&st), TRUE);
+    }
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
+        WM_ERASEBKGND => theme::erase_bg(hwnd, HDC(wparam.0 as *mut c_void)),
+        WM_CTLCOLOREDIT => theme::ctlcolor_edit(HDC(wparam.0 as *mut c_void)),
+        WM_DRAWITEM => {
+            let dis = &*(lparam.0 as *const DRAWITEMSTRUCT);
+            let p = theme::palette();
+            match dis.CtlID as usize {
+                ID_COPY_ALL => theme::draw_button(dis, true, p.bg),
+                ID_COPY_SEL | ID_CLOSE => theme::draw_button(dis, false, p.bg),
+                ID_SINGLE => {
+                    let checked = PREVIEW.with(|pv| {
+                        pv.try_borrow().ok().and_then(|g| g.as_ref().map(|x| x.single_line)).unwrap_or(false)
+                    });
+                    theme::draw_toggle(dis, checked, p.bg);
+                }
+                _ => {}
+            }
+            LRESULT(1)
+        }
         WM_SIZE => {
             layout(hwnd);
-            let _ = InvalidateRect(hwnd, None, FALSE);
+            let _ = InvalidateRect(hwnd, None, TRUE);
             LRESULT(0)
         }
         WM_GETMINMAXINFO => {
             let mi = lparam.0 as *mut MINMAXINFO;
-            (*mi).ptMinTrackSize.x = 480;
-            (*mi).ptMinTrackSize.y = 400;
+            (*mi).ptMinTrackSize.x = 540;
+            (*mi).ptMinTrackSize.y = 440;
             LRESULT(0)
         }
         WM_PAINT => {
@@ -172,9 +230,33 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let hdc = BeginPaint(hwnd, &mut ps);
             let mut rc = RECT::default();
             let _ = GetClientRect(hwnd, &mut rc);
-            let thumb = PREVIEW.with(|p| p.try_borrow().ok().and_then(|g| g.as_ref().and_then(|x| x.thumb)));
-            let area = RECT { left: 8, top: 8, right: rc.right - 8, bottom: 8 + THUMB_H };
-            draw_fit(hdc, thumb, area, 0x00EB_EBEB, &|_| {});
+            let p = theme::palette();
+
+            let title_rc = RECT { left: PAD, top: PAD - 2, right: rc.right - PAD, bottom: PAD + HEADER_H - 4 };
+            theme::draw_text_left(hdc, title_rc, "Vorschau", p.accent, theme::font_title(), true);
+
+            let tc = thumb_card_rect(rc.right);
+            theme::draw_card(hdc, tc, false, 16);
+            let thumb = PREVIEW.with(|pv| pv.try_borrow().ok().and_then(|g| g.as_ref().and_then(|x| x.thumb)));
+            let area = RECT { left: tc.left + 10, top: tc.top + 10, right: tc.right - 10, bottom: tc.bottom - 10 };
+            draw_fit(hdc, thumb, area, p.card, &|_| {});
+
+            let ec = edit_card_rect(rc.right, rc.bottom);
+            theme::draw_card(hdc, ec, true, 16);
+
+            let status = PREVIEW.with(|pv| {
+                pv.try_borrow().ok().and_then(|g| g.as_ref().map(|x| x.status.clone())).unwrap_or_default()
+            });
+            if !status.is_empty() && rc.right > PAD + 570 {
+                let st_rc = RECT {
+                    left: PAD + 566,
+                    top: rc.bottom - BAR_H + 10,
+                    right: rc.right - PAD,
+                    bottom: rc.bottom - BAR_H + 46,
+                };
+                theme::draw_text_left(hdc, st_rc, &status, p.accent2, theme::font_small(), true);
+            }
+
             let _ = EndPaint(hwnd, &ps);
             LRESULT(0)
         }
@@ -188,15 +270,32 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 ID_COPY_ALL => {
                     let t = get_text(h(edit));
                     if !t.is_empty() {
-                        set_clipboard(hwnd, &t);
+                        if set_clipboard(hwnd, &t) {
+                            set_status(hwnd, "Alles kopiert");
+                        } else {
+                            set_status(hwnd, "Zwischenablage belegt");
+                        }
+                    } else {
+                        set_status(hwnd, "Nichts zu kopieren");
                     }
                 }
                 ID_COPY_SEL => {
                     SendMessageW(h(edit), WM_COPY, WPARAM(0), LPARAM(0));
+                    set_status(hwnd, "Auswahl kopiert");
                 }
                 ID_SINGLE => {
-                    let t = if is_checked(chk) { single_line(&original) } else { original };
+                    let checked = PREVIEW.with(|p| {
+                        let mut g = p.borrow_mut();
+                        if let Some(pv) = g.as_mut() {
+                            pv.single_line = !pv.single_line;
+                            pv.single_line
+                        } else {
+                            false
+                        }
+                    });
+                    let t = if checked { single_line(&original) } else { original };
                     set_text(h(edit), &to_crlf(&t));
+                    let _ = InvalidateRect(h(chk), None, TRUE);
                 }
                 ID_CLOSE => {
                     let _ = DestroyWindow(hwnd);
