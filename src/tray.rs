@@ -1,6 +1,6 @@
 use crate::util::{copy_wide, WM_TRAY};
 use windows::core::w;
-use windows::Win32::Foundation::{HINSTANCE, HWND, POINT};
+use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -14,6 +14,8 @@ pub const ID_OPEN_CONFIG: usize = 5;
 pub const ID_RELOAD: usize = 6;
 pub const ID_AUTOSTART: usize = 7;
 pub const ID_EXIT: usize = 8;
+pub const ID_PREVIEW: usize = 9;
+pub const ID_VIEWER: usize = 10;
 
 /// Erzeugt ein 32x32-Icon (blaues Quadrat mit weißem „T“) ohne externe Ressourcen.
 pub fn make_icon() -> HICON {
@@ -85,9 +87,12 @@ pub fn show_menu(hwnd: HWND, autostart: bool) {
     unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
         let _ = AppendMenuW(menu, MF_STRING, ID_REGION, w!("Bereich markieren && kopieren"));
+        let _ = AppendMenuW(menu, MF_STRING, ID_PREVIEW, w!("Bereich markieren && Vorschau"));
         let _ = AppendMenuW(menu, MF_STRING, ID_REGION_LINE, w!("Bereich markieren (eine Zeile)"));
         let _ = AppendMenuW(menu, MF_STRING, ID_FULLSCREEN, w!("Ganzen Bildschirm scannen"));
         let _ = AppendMenuW(menu, MF_STRING, ID_WINDOW, w!("Aktives Fenster scannen"));
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+        let _ = AppendMenuW(menu, MF_STRING, ID_VIEWER, w!("Hauptfenster (Bilder/PDFs) …"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, ID_OPEN_CONFIG, w!("Konfiguration öffnen …"));
         let _ = AppendMenuW(menu, MF_STRING, ID_RELOAD, w!("Konfiguration neu laden"));
@@ -100,7 +105,7 @@ pub fn show_menu(hwnd: HWND, autostart: bool) {
         let _ = GetCursorPos(&mut pt);
         let _ = SetForegroundWindow(hwnd);
         let _ = TrackPopupMenu(menu, TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, None);
-        let _ = PostMessageW(hwnd, WM_NULL, Default::default(), Default::default());
+        let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
         let _ = DestroyMenu(menu);
     }
 }

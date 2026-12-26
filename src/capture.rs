@@ -89,11 +89,16 @@ pub fn active_window_rect(shot: &Shot) -> Option<(i32, i32, i32, i32)> {
 
 /// Schneidet einen Bereich (x, y, w, h) aus dem Screenshot.
 pub fn crop(shot: &Shot, rect: (i32, i32, i32, i32)) -> (Vec<u8>, i32, i32) {
+    crop_px(&shot.px, shot.w, rect)
+}
+
+/// Schneidet einen Bereich (x, y, w, h) aus einem BGRA-Puffer der Breite `src_w`.
+pub fn crop_px(px: &[u8], src_w: i32, rect: (i32, i32, i32, i32)) -> (Vec<u8>, i32, i32) {
     let (rx, ry, rw, rh) = rect;
     let mut out = Vec::with_capacity((rw * rh * 4) as usize);
     for row in ry..ry + rh {
-        let start = ((row * shot.w + rx) * 4) as usize;
-        out.extend_from_slice(&shot.px[start..start + (rw * 4) as usize]);
+        let start = ((row * src_w + rx) * 4) as usize;
+        out.extend_from_slice(&px[start..start + (rw * 4) as usize]);
     }
     (out, rw, rh)
 }

@@ -5,7 +5,9 @@ Winziges OCR-Tool für Windows 10/11 in **Rust**: Text aus Screenshots erkennen 
 ## Features
 - Tray-Symbol (Linksklick = Bereich markieren, Rechtsklick = Menü)
 - Globale, frei konfigurierbare Shortcuts (beliebig viele)
-- Aktionen: Bereich markieren · Bereich als eine Zeile · ganzer Bildschirm (alle Monitore) · aktives Fenster
+- Aktionen: Bereich markieren · Bereich als eine Zeile · **Bereich mit Vorschaufenster** · ganzer Bildschirm (alle Monitore) · aktives Fenster
+- **Hauptfenster**: Bilder und PDFs öffnen (Dialog oder Drag & Drop), Bereich mit der Maus markieren → erkannter Text erscheint rechts, kopierbar (alles/Auswahl)
+- **Vorschau**: nach dem Markieren öffnet sich ein Fenster mit Ausschnitt und Text – Text markieren und gezielt kopieren
 - Nutzt die eingebaute Windows-OCR (offline), kleine Ausschnitte werden automatisch vergrößert
 - Autostart per Tray-Menü
 - Release-EXE ca. 300–600 KB, RAM im Leerlauf wenige MB
@@ -13,7 +15,9 @@ Winziges OCR-Tool für Windows 10/11 in **Rust**: Text aus Screenshots erkennen 
 ## Standard-Shortcuts
 | Shortcut | Aktion |
 |---|---|
-| Strg+Umschalt+X | Bereich markieren & kopieren |
+| Strg+Umschalt+X | Bereich markieren & direkt kopieren |
+| Strg+Umschalt+P | Bereich markieren & Vorschaufenster |
+| Strg+Umschalt+O | Hauptfenster (Bilder/PDFs) öffnen |
 | Strg+Umschalt+L | Bereich als eine Zeile |
 | Strg+Umschalt+F | Ganzer Bildschirm |
 | Strg+Umschalt+W | Aktives Fenster |
@@ -30,7 +34,7 @@ hotkey = Ctrl+Shift+X = region
 hotkey = Ctrl+Alt+T = region_line
 hotkey = F9 = fullscreen
 ```
-Aktionen: `region`, `region_line`, `fullscreen`, `window`. Modifier: `Ctrl`, `Alt`, `Shift`, `Win`.
+Aktionen: `region`, `region_line`, `preview`, `viewer`, `fullscreen`, `window`. Modifier: `Ctrl`, `Alt`, `Shift`, `Win`.
 
 > Eine grafische Einstellungsoberfläche gibt es bewusst (noch) nicht, um die EXE klein zu halten.
 

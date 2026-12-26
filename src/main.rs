@@ -2,19 +2,25 @@
 
 mod capture;
 mod config;
+mod docs;
+mod gfx;
+mod job;
 mod ocr;
 mod overlay;
+mod preview;
 mod tray;
 mod util;
+mod viewer;
 
-use config::{Action, Config};
-use std::cell::{Cell, RefCell};
+use config::Action;
+use job::Target;
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 use std::time::Duration;
 use util::{set_clipboard, WM_OCR_DONE, WM_REGION_DONE, WM_TRAY};
-use windows::core::{w, PCWSTR};
+use windows::core::w;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -28,7 +34,6 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const MOD_NOREPEAT: u32 = 0x4000;
 
 thread_local! {
-    static CONFIG: RefCell<Config> = RefCell::new(config::parse("").0);
     static BUSY: Cell<bool> = Cell::new(false);
     static MAIN: Cell<isize> = Cell::new(0);
     static HOTKEY_COUNT: Cell<usize> = Cell::new(0);
@@ -47,6 +52,8 @@ fn main() {
             return;
         }
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        // WinRT (Bild-/PDF-Dekoder) benötigt initialisiertes COM auf diesem Thread
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
 
         let hinst: HINSTANCE = GetModuleHandleW(None).map(|m| m.into()).unwrap_or_default();
         let wc = WNDCLASSEXW {
@@ -107,7 +114,7 @@ fn reload_config(hwnd: HWND, announce: bool) {
     }
     HOTKEY_COUNT.with(|c| c.set(cfg.hotkeys.len()));
     let n = cfg.hotkeys.len();
-    CONFIG.with(|c| *c.borrow_mut() = cfg);
+    config::set_current(cfg);
 
     if !problems.is_empty() {
         tray::balloon(hwnd, "SnapGrab – Konfiguration", &problems.join("\n"));
@@ -125,8 +132,17 @@ fn fail(text: &str) {
     notify("SnapGrab – Fehler", text);
 }
 
+fn start_ocr(px: Vec<u8>, w: i32, h: i32, single_line: bool, target: Target) {
+    let hwnd = MAIN.with(|m| m.get());
+    job::spawn(hwnd, config::language(), px, w, h, single_line, target);
+}
+
 /// Startet eine Aktion: Screenshot machen und je nach Aktion Bereich wählen lassen oder direkt OCR starten.
 fn trigger(action: Action, delay_ms: u64) {
+    if action == Action::Viewer {
+        viewer::open(main_hwnd());
+        return;
+    }
     if BUSY.with(|b| b.replace(true)) {
         return;
     }
@@ -137,47 +153,20 @@ fn trigger(action: Action, delay_ms: u64) {
         return fail("Screenshot fehlgeschlagen.");
     };
     match action {
-        Action::FullScreen => start_ocr(shot.px, shot.w, shot.h, false),
+        Action::FullScreen => start_ocr(shot.px, shot.w, shot.h, false, Target::Clipboard),
         Action::Window => match capture::active_window_rect(&shot) {
             Some(r) => {
                 let (px, w, h) = capture::crop(&shot, r);
-                start_ocr(px, w, h, false);
+                start_ocr(px, w, h, false, Target::Clipboard);
             }
             None => fail("Kein aktives Fenster gefunden."),
         },
-        Action::Region | Action::RegionLine => {
-            if !overlay::show(shot, action == Action::RegionLine, main_hwnd()) {
+        _ => {
+            if !overlay::show(shot, action, main_hwnd()) {
                 fail("Auswahl-Overlay konnte nicht geöffnet werden.");
             }
         }
     }
-}
-
-/// OCR in einem Hintergrund-Thread; das Ergebnis kommt per WM_OCR_DONE zurück.
-fn start_ocr(px: Vec<u8>, w: i32, h: i32, single_line: bool) {
-    let lang = CONFIG.with(|c| c.borrow().language.clone());
-    let hwnd = MAIN.with(|m| m.get());
-    std::thread::spawn(move || {
-        unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        }
-        let (px, w, h) = if h < 120 && w * 2 <= 8000 {
-            capture::upscale2x(&px, w, h)
-        } else {
-            (px, w, h)
-        };
-        let res = ocr::recognize(&px, w, h, &lang).map(|t| {
-            if single_line {
-                t.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ")
-            } else {
-                t
-            }
-        });
-        let ptr = Box::into_raw(Box::new(res));
-        unsafe {
-            let _ = PostMessageW(HWND(hwnd as *mut c_void), WM_OCR_DONE, WPARAM(0), LPARAM(ptr as isize));
-        }
-    });
 }
 
 fn autostart_enabled() -> bool {
@@ -190,7 +179,7 @@ fn autostart_enabled() -> bool {
 }
 
 fn toggle_autostart() {
-    let status = if autostart_enabled() {
+    let _ = if autostart_enabled() {
         Command::new("reg")
             .args(["delete", RUN_KEY, "/v", "SnapGrab", "/f"])
             .creation_flags(CREATE_NO_WINDOW)
@@ -202,15 +191,12 @@ fn toggle_autostart() {
             .creation_flags(CREATE_NO_WINDOW)
             .status()
     };
-    let _ = status;
 }
 
 unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_HOTKEY => {
-            let idx = wparam.0.saturating_sub(1);
-            let action = CONFIG.with(|c| c.borrow().hotkeys.get(idx).map(|h| h.action));
-            if let Some(a) = action {
+            if let Some(a) = config::hotkey_action(wparam.0.saturating_sub(1)) {
                 trigger(a, 0);
             }
             LRESULT(0)
@@ -226,9 +212,11 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
         WM_COMMAND => {
             match wparam.0 & 0xFFFF {
                 tray::ID_REGION => trigger(Action::Region, 200),
+                tray::ID_PREVIEW => trigger(Action::RegionPreview, 200),
                 tray::ID_REGION_LINE => trigger(Action::RegionLine, 200),
                 tray::ID_FULLSCREEN => trigger(Action::FullScreen, 200),
                 tray::ID_WINDOW => trigger(Action::Window, 200),
+                tray::ID_VIEWER => trigger(Action::Viewer, 0),
                 tray::ID_OPEN_CONFIG => {
                     let _ = config::load(); // legt Datei bei Bedarf an
                     let _ = Command::new("notepad").arg(config::config_path()).spawn();
@@ -247,26 +235,46 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
                 BUSY.with(|b| b.set(false)); // abgebrochen
             } else {
                 let r = Box::from_raw(lparam.0 as *mut overlay::RegionResult);
-                start_ocr(r.px, r.w, r.h, r.single_line);
+                let (single, target) = match r.action {
+                    Action::RegionLine => (true, Target::Clipboard),
+                    Action::RegionPreview => (false, Target::Preview),
+                    _ => (false, Target::Clipboard),
+                };
+                start_ocr(r.px, r.w, r.h, single, target);
             }
             LRESULT(0)
         }
         WM_OCR_DONE => {
-            let res = *Box::from_raw(lparam.0 as *mut Result<String, String>);
-            BUSY.with(|b| b.set(false));
-            match res {
-                Ok(text) if text.trim().is_empty() => notify("SnapGrab", "Kein Text erkannt."),
-                Ok(text) => {
-                    if set_clipboard(hwnd, &text) {
-                        if CONFIG.with(|c| c.borrow().notify) {
-                            let preview: String = text.chars().take(150).collect();
-                            notify("Text kopiert", &preview);
-                        }
-                    } else {
-                        notify("SnapGrab – Fehler", "Zwischenablage nicht verfügbar.");
+            let reply = *Box::from_raw(lparam.0 as *mut job::Reply);
+            match reply.target {
+                Target::Viewer => match reply.result {
+                    Ok(t) => viewer::on_result(t),
+                    Err(e) => viewer::on_error(&e),
+                },
+                Target::Preview => {
+                    BUSY.with(|b| b.set(false));
+                    match reply.result {
+                        Ok(t) => preview::show(reply.thumb, &t),
+                        Err(e) => notify("SnapGrab – Fehler", &e),
                     }
                 }
-                Err(e) => notify("SnapGrab – Fehler", &e),
+                Target::Clipboard => {
+                    BUSY.with(|b| b.set(false));
+                    match reply.result {
+                        Ok(text) if text.trim().is_empty() => notify("SnapGrab", "Kein Text erkannt."),
+                        Ok(text) => {
+                            if set_clipboard(hwnd, &text) {
+                                if config::notify_enabled() {
+                                    let preview: String = text.chars().take(150).collect();
+                                    notify("Text kopiert", &preview);
+                                }
+                            } else {
+                                notify("SnapGrab – Fehler", "Zwischenablage nicht verfügbar.");
+                            }
+                        }
+                        Err(e) => notify("SnapGrab – Fehler", &e),
+                    }
+                }
             }
             LRESULT(0)
         }
@@ -283,6 +291,3 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
         }
     }
 }
-
-#[allow(dead_code)]
-fn _unused(_: PCWSTR) {}

@@ -1,0 +1,572 @@
+//! Hauptfenster: Bilder/PDFs öffnen (auch per Drag & Drop), Bereich mit der Maus markieren,
+//! erkannten Text rechts anzeigen und kopieren.
+
+use crate::capture::crop_px;
+use crate::docs::{self, Pdf, Pixels};
+use crate::gfx::{draw_fit, fit, make_bitmap};
+use crate::job::{self, Target};
+use crate::util::*;
+use crate::config;
+use std::cell::{Cell, RefCell};
+use std::ffi::c_void;
+use windows::core::{w, PCWSTR, PWSTR};
+use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::Dialogs::*;
+use windows::Win32::UI::Controls::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, ReleaseCapture, SetCapture};
+use windows::Win32::UI::Shell::{DragFinish, DragQueryFileW, HDROP};
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+const ID_OPEN: usize = 101;
+const ID_WHOLE: usize = 102;
+const ID_PREV: usize = 103;
+const ID_NEXT: usize = 104;
+const ID_COPY_ALL: usize = 105;
+const ID_COPY_SEL: usize = 106;
+const ID_CLEAR: usize = 107;
+const ID_SINGLE: usize = 108;
+const ID_APPEND: usize = 109;
+const ID_EDIT: usize = 110;
+const ID_PAGE: usize = 111;
+
+const RIGHT_W: i32 = 552;
+const TOP_H: i32 = 44;
+
+struct Image {
+    px: Vec<u8>,
+    w: i32,
+    h: i32,
+    hbm: HBITMAP,
+}
+
+#[derive(Clone, Copy)]
+struct Kids {
+    whole: isize,
+    prev: isize,
+    next: isize,
+    page: isize,
+    edit: isize,
+    copy_all: isize,
+    copy_sel: isize,
+    clear: isize,
+    single: isize,
+    append: isize,
+    open: isize,
+}
+
+struct Viewer {
+    hwnd: isize,
+    main: isize,
+    kids: Kids,
+    img: Option<Image>,
+    pdf: Option<Pdf>,
+    page: usize,
+    start: (i32, i32),
+    cur: (i32, i32),
+    dragging: bool,
+    sel: Option<RECT>,
+}
+
+thread_local! {
+    static VIEWER: RefCell<Option<Viewer>> = RefCell::new(None);
+    static REGISTERED: Cell<bool> = Cell::new(false);
+}
+
+fn h(v: isize) -> HWND {
+    HWND(v as *mut c_void)
+}
+
+fn with<R>(f: impl FnOnce(&mut Viewer) -> R) -> Option<R> {
+    VIEWER.with(|v| v.try_borrow_mut().ok().and_then(|mut g| g.as_mut().map(f)))
+}
+
+fn mv(hw: isize, x: i32, y: i32, w: i32, hh: i32) {
+    unsafe {
+        let _ = MoveWindow(h(hw), x, y, w, hh, TRUE);
+    }
+}
+
+fn is_checked(chk: isize) -> bool {
+    unsafe { SendMessageW(h(chk), BM_GETCHECK, WPARAM(0), LPARAM(0)).0 == 1 }
+}
+
+fn title(s: &str) {
+    if let Some(hw) = with(|v| v.hwnd) {
+        set_text(h(hw), &format!("SnapGrab – {s}"));
+    }
+}
+
+pub fn open(main: HWND) {
+    if let Some(hw) = with(|v| v.hwnd) {
+        unsafe {
+            let _ = ShowWindow(h(hw), SW_RESTORE);
+            let _ = SetForegroundWindow(h(hw));
+        }
+        return;
+    }
+    unsafe {
+        let hinst: HINSTANCE = match GetModuleHandleW(None) {
+            Ok(m) => m.into(),
+            Err(_) => return,
+        };
+        if !REGISTERED.with(|r| r.get()) {
+            let wc = WNDCLASSEXW {
+                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                lpfnWndProc: Some(wndproc),
+                hInstance: hinst,
+                hCursor: LoadCursorW(HINSTANCE::default(), IDC_ARROW).unwrap_or_default(),
+                hbrBackground: HBRUSH((COLOR_BTNFACE.0 + 1) as usize as *mut c_void),
+                lpszClassName: w!("SnapGrabViewer"),
+                ..Default::default()
+            };
+            RegisterClassExW(&wc);
+            REGISTERED.with(|r| r.set(true));
+        }
+        let Ok(hwnd) = CreateWindowExW(
+            WS_EX_ACCEPTFILES,
+            w!("SnapGrabViewer"),
+            w!("SnapGrab"),
+            WS_OVERLAPPEDWINDOW,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            1200,
+            720,
+            HWND::default(),
+            HMENU::default(),
+            hinst,
+            None,
+        ) else {
+            return;
+        };
+
+        let open = child(hwnd, w!("BUTTON"), "Öffnen …", STYLE_PUSH, ID_OPEN);
+        let whole = child(hwnd, w!("BUTTON"), "Ganzes Bild erkennen", STYLE_PUSH, ID_WHOLE);
+        let prev = child(hwnd, w!("BUTTON"), "◀", STYLE_PUSH, ID_PREV);
+        let next = child(hwnd, w!("BUTTON"), "▶", STYLE_PUSH, ID_NEXT);
+        let page = child(hwnd, w!("STATIC"), "", WINDOW_STYLE(0), ID_PAGE);
+        let edit = child(
+            hwnd,
+            w!("EDIT"),
+            "",
+            WS_VSCROLL | WS_BORDER | STYLE_EDIT,
+            ID_EDIT,
+        );
+        SendMessageW(edit, EM_LIMITTEXT, WPARAM(0x7FFF_FFFE), LPARAM(0));
+        let copy_all = child(hwnd, w!("BUTTON"), "Alles kopieren", STYLE_PUSH, ID_COPY_ALL);
+        let copy_sel = child(hwnd, w!("BUTTON"), "Auswahl kopieren", STYLE_PUSH, ID_COPY_SEL);
+        let clear = child(hwnd, w!("BUTTON"), "Leeren", STYLE_PUSH, ID_CLEAR);
+        let single = child(hwnd, w!("BUTTON"), "Eine Zeile", STYLE_CHECK, ID_SINGLE);
+        let append = child(hwnd, w!("BUTTON"), "Anhängen", STYLE_CHECK, ID_APPEND);
+        let _ = EnableWindow(prev, FALSE);
+        let _ = EnableWindow(next, FALSE);
+
+        let k = |x: HWND| x.0 as isize;
+        VIEWER.with(|v| {
+            *v.borrow_mut() = Some(Viewer {
+                hwnd: k(hwnd),
+                main: main.0 as isize,
+                kids: Kids {
+                    open: k(open),
+                    whole: k(whole),
+                    prev: k(prev),
+                    next: k(next),
+                    page: k(page),
+                    edit: k(edit),
+                    copy_all: k(copy_all),
+                    copy_sel: k(copy_sel),
+                    clear: k(clear),
+                    single: k(single),
+                    append: k(append),
+                },
+                img: None,
+                pdf: None,
+                page: 0,
+                start: (0, 0),
+                cur: (0, 0),
+                dragging: false,
+                sel: None,
+            });
+        });
+        layout(hwnd);
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        let _ = SetForegroundWindow(hwnd);
+        title("Bild oder PDF öffnen oder hineinziehen");
+    }
+}
+
+fn client(hwnd: HWND) -> RECT {
+    let mut rc = RECT::default();
+    unsafe {
+        let _ = GetClientRect(hwnd, &mut rc);
+    }
+    rc
+}
+
+fn image_rect(hwnd: HWND) -> RECT {
+    let rc = client(hwnd);
+    RECT { left: 8, top: TOP_H, right: (rc.right - RIGHT_W - 8).max(100), bottom: (rc.bottom - 8).max(TOP_H + 50) }
+}
+
+fn layout(hwnd: HWND) {
+    let Some(k) = with(|v| v.kids) else { return };
+    let rc = client(hwnd);
+    let (cw, ch) = (rc.right, rc.bottom);
+    mv(k.open, 8, 8, 100, 28);
+    mv(k.whole, 114, 8, 170, 28);
+    mv(k.prev, 296, 8, 34, 28);
+    mv(k.next, 334, 8, 34, 28);
+    mv(k.page, 376, 14, 160, 20);
+    let rx = cw - RIGHT_W;
+    mv(k.edit, rx, TOP_H, RIGHT_W - 8, (ch - TOP_H - 52).max(50));
+    let y = ch - 42;
+    mv(k.copy_all, rx, y, 110, 30);
+    mv(k.copy_sel, rx + 116, y, 130, 30);
+    mv(k.clear, rx + 252, y, 70, 30);
+    mv(k.single, rx + 332, y + 5, 100, 20);
+    mv(k.append, rx + 436, y + 5, 100, 20);
+}
+
+fn invalidate_image(hwnd: HWND) {
+    let r = image_rect(hwnd);
+    unsafe {
+        let _ = InvalidateRect(hwnd, Some(&r), FALSE);
+    }
+}
+
+// ---------- Laden ----------
+
+fn set_image(hwnd: HWND, p: Pixels) {
+    let hbm = make_bitmap(&p.px, p.w, p.h);
+    let old = with(|v| {
+        let old = v.img.take();
+        v.img = Some(Image { px: p.px, w: p.w, h: p.h, hbm });
+        v.sel = None;
+        old
+    })
+    .flatten();
+    if let Some(o) = old {
+        unsafe {
+            let _ = DeleteObject(o.hbm);
+        }
+    }
+    invalidate_image(hwnd);
+}
+
+fn update_pager() {
+    let Some((k, pages, page)) = with(|v| (v.kids, v.pdf.as_ref().map(|p| p.pages()).unwrap_or(0), v.page)) else {
+        return;
+    };
+    unsafe {
+        let _ = EnableWindow(h(k.prev), if pages > 1 && page > 0 { TRUE } else { FALSE });
+        let _ = EnableWindow(h(k.next), if pages > 1 && page + 1 < pages { TRUE } else { FALSE });
+    }
+    set_text(h(k.page), &if pages > 0 { format!("Seite {} / {}", page + 1, pages) } else { String::new() });
+}
+
+fn load_path(hwnd: HWND, path: &str) {
+    title(&format!("Lade {} …", path));
+    let lower = path.to_lowercase();
+    let name = path.rsplit(['\\', '/']).next().unwrap_or(path).to_string();
+    let res = if lower.ends_with(".pdf") {
+        match Pdf::open(path) {
+            Ok(p) => {
+                let r = p.render(0);
+                with(|v| {
+                    v.pdf = Some(p);
+                    v.page = 0;
+                });
+                r
+            }
+            Err(e) => Err(e),
+        }
+    } else {
+        with(|v| v.pdf = None);
+        docs::load_image(path)
+    };
+    match res {
+        Ok(px) => {
+            set_image(hwnd, px);
+            update_pager();
+            title(&format!("{name} – Bereich mit der Maus markieren"));
+        }
+        Err(e) => title(&format!("Fehler: {e}")),
+    }
+}
+
+fn show_page(hwnd: HWND, delta: i32) {
+    let res = with(|v| {
+        let pages = v.pdf.as_ref().map(|p| p.pages()).unwrap_or(0) as i32;
+        let np = v.page as i32 + delta;
+        if np < 0 || np >= pages {
+            return None;
+        }
+        v.page = np as usize;
+        v.pdf.as_ref().map(|p| p.render(np as usize))
+    })
+    .flatten();
+    match res {
+        Some(Ok(px)) => {
+            set_image(hwnd, px);
+            update_pager();
+        }
+        Some(Err(e)) => title(&format!("Fehler: {e}")),
+        None => {}
+    }
+}
+
+fn open_dialog(hwnd: HWND) {
+    let mut file = [0u16; 1024];
+    let filter = wide("Bilder und PDFs\0*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff;*.pdf\0Alle Dateien\0*.*\0");
+    let mut ofn = OPENFILENAMEW {
+        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: hwnd,
+        lpstrFilter: PCWSTR(filter.as_ptr()),
+        lpstrFile: PWSTR(file.as_mut_ptr()),
+        nMaxFile: file.len() as u32,
+        Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_EXPLORER,
+        ..Default::default()
+    };
+    unsafe {
+        if GetOpenFileNameW(&mut ofn).as_bool() {
+            let len = file.iter().position(|&c| c == 0).unwrap_or(0);
+            let path = String::from_utf16_lossy(&file[..len]);
+            load_path(hwnd, &path);
+        }
+    }
+}
+
+// ---------- OCR ----------
+
+fn start_ocr(px: Vec<u8>, w: i32, hh: i32) {
+    let Some((main, single)) = with(|v| (v.main, is_checked(v.kids.single))) else { return };
+    title("Erkenne Text …");
+    job::spawn(main, config::language(), px, w, hh, single, Target::Viewer);
+}
+
+/// Ergebnis eines OCR-Auftrags (vom Hauptfenster weitergeleitet).
+pub fn on_result(text: String) {
+    let Some(k) = with(|v| v.kids) else { return };
+    if text.trim().is_empty() {
+        title("Kein Text erkannt");
+        return;
+    }
+    let mut new = text;
+    if is_checked(k.append) {
+        let old = get_text(h(k.edit));
+        if !old.is_empty() {
+            new = format!("{}\r\n{}", old, new);
+        }
+    }
+    set_text(h(k.edit), &to_crlf(&new));
+    title("Text erkannt – im Ergebnisfeld markieren oder kopieren");
+}
+
+pub fn on_error(e: &str) {
+    title(&format!("Fehler: {e}"));
+}
+
+fn recognize_whole() {
+    let data = with(|v| v.img.as_ref().map(|i| (i.px.clone(), i.w, i.h))).flatten();
+    match data {
+        Some((px, w, hh)) => start_ocr(px, w, hh),
+        None => title("Zuerst ein Bild oder PDF öffnen"),
+    }
+}
+
+fn finish_selection(hwnd: HWND) {
+    let r = image_rect(hwnd);
+    let data = with(|v| {
+        v.dragging = false;
+        let sel = v.sel?;
+        let img = v.img.as_ref()?;
+        let (aw, ah) = (r.right - r.left, r.bottom - r.top);
+        let (ox, oy, dw, dh, s) = fit(img.w, img.h, aw, ah);
+        let (l, t) = (sel.left - r.left - ox, sel.top - r.top - oy);
+        let (rr, b) = (sel.right - r.left - ox, sel.bottom - r.top - oy);
+        let x0 = ((l.clamp(0, dw) as f64) / s).round() as i32;
+        let y0 = ((t.clamp(0, dh) as f64) / s).round() as i32;
+        let x1 = ((rr.clamp(0, dw) as f64) / s).round() as i32;
+        let y1 = ((b.clamp(0, dh) as f64) / s).round() as i32;
+        let x0 = x0.clamp(0, img.w - 1);
+        let y0 = y0.clamp(0, img.h - 1);
+        let x1 = x1.clamp(x0 + 1, img.w);
+        let y1 = y1.clamp(y0 + 1, img.h);
+        if x1 - x0 < 3 || y1 - y0 < 3 {
+            return None;
+        }
+        Some(crop_px(&img.px, img.w, (x0, y0, x1 - x0, y1 - y0)))
+    })
+    .flatten();
+    if let Some((px, w, hh)) = data {
+        start_ocr(px, w, hh);
+    }
+}
+
+// ---------- Fenster-Prozedur ----------
+
+fn xy(lparam: LPARAM) -> (i32, i32) {
+    (
+        (lparam.0 & 0xFFFF) as u16 as i16 as i32,
+        ((lparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32,
+    )
+}
+
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        WM_SIZE => {
+            layout(hwnd);
+            let _ = InvalidateRect(hwnd, None, FALSE);
+            LRESULT(0)
+        }
+        WM_GETMINMAXINFO => {
+            let mi = lparam.0 as *mut MINMAXINFO;
+            (*mi).ptMinTrackSize.x = 960;
+            (*mi).ptMinTrackSize.y = 480;
+            LRESULT(0)
+        }
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let hdc = BeginPaint(hwnd, &mut ps);
+            let r = image_rect(hwnd);
+            let (bmp, sel) = VIEWER
+                .with(|v| {
+                    v.try_borrow().ok().map(|g| {
+                        let b = g.as_ref().and_then(|x| x.img.as_ref().map(|i| (i.hbm, i.w, i.h)));
+                        let s = g.as_ref().and_then(|x| x.sel);
+                        (b, s)
+                    })
+                })
+                .unwrap_or((None, None));
+            draw_fit(hdc, bmp, r, 0x002D_2D2D, &|mem| {
+                if let Some(s) = sel {
+                    let rel = RECT {
+                        left: s.left - r.left,
+                        top: s.top - r.top,
+                        right: s.right - r.left,
+                        bottom: s.bottom - r.top,
+                    };
+                    let brush = CreateSolidBrush(COLORREF(0x00FF_BF00));
+                    FrameRect(mem, &rel, brush);
+                    let inner = RECT { left: rel.left + 1, top: rel.top + 1, right: rel.right - 1, bottom: rel.bottom - 1 };
+                    FrameRect(mem, &inner, brush);
+                    let _ = DeleteObject(brush);
+                }
+            });
+            if bmp.is_none() {
+                let text: Vec<u16> = "Bild oder PDF hierher ziehen\noder \"Öffnen\" wählen".replace('\n', " – ").encode_utf16().collect();
+                SetBkMode(hdc, TRANSPARENT);
+                SetTextColor(hdc, COLORREF(0x00DC_DCDC));
+                let _ = TextOutW(hdc, r.left + 20, r.top + 20, &text);
+            }
+            let _ = EndPaint(hwnd, &ps);
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let (x, y) = xy(lparam);
+            let r = image_rect(hwnd);
+            let inside = x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+            let ok = with(|v| {
+                if inside && v.img.is_some() {
+                    v.start = (x, y);
+                    v.cur = (x, y);
+                    v.dragging = true;
+                    v.sel = None;
+                    true
+                } else {
+                    false
+                }
+            })
+            .unwrap_or(false);
+            if ok {
+                SetCapture(hwnd);
+                invalidate_image(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            let (x, y) = xy(lparam);
+            let r = image_rect(hwnd);
+            let changed = with(|v| {
+                if !v.dragging {
+                    return false;
+                }
+                v.cur = (x, y);
+                let (cx, cy) = (x.clamp(r.left, r.right - 1), y.clamp(r.top, r.bottom - 1));
+                let (sx, sy) = v.start;
+                v.sel = Some(RECT {
+                    left: sx.min(cx),
+                    top: sy.min(cy),
+                    right: sx.max(cx),
+                    bottom: sy.max(cy),
+                });
+                true
+            })
+            .unwrap_or(false);
+            if changed {
+                invalidate_image(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let was = with(|v| v.dragging).unwrap_or(false);
+            if was {
+                let _ = ReleaseCapture();
+                finish_selection(hwnd);
+                invalidate_image(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_DROPFILES => {
+            let hdrop = HDROP(wparam.0 as *mut c_void);
+            let mut buf = [0u16; 1024];
+            let n = DragQueryFileW(hdrop, 0, Some(&mut buf));
+            DragFinish(hdrop);
+            if n > 0 {
+                let path = String::from_utf16_lossy(&buf[..(n as usize).min(buf.len())]);
+                load_path(hwnd, &path);
+            }
+            LRESULT(0)
+        }
+        WM_COMMAND => {
+            let id = wparam.0 & 0xFFFF;
+            let kids = with(|v| v.kids);
+            match id {
+                ID_OPEN => open_dialog(hwnd),
+                ID_WHOLE => recognize_whole(),
+                ID_PREV => show_page(hwnd, -1),
+                ID_NEXT => show_page(hwnd, 1),
+                ID_COPY_ALL => {
+                    if let Some(k) = kids {
+                        let t = get_text(h(k.edit));
+                        if !t.is_empty() && set_clipboard(hwnd, &t) {
+                            title("Alles kopiert");
+                        }
+                    }
+                }
+                ID_COPY_SEL => {
+                    if let Some(k) = kids {
+                        SendMessageW(h(k.edit), WM_COPY, WPARAM(0), LPARAM(0));
+                        title("Auswahl kopiert");
+                    }
+                }
+                ID_CLEAR => {
+                    if let Some(k) = kids {
+                        set_text(h(k.edit), "");
+                    }
+                }
+                _ => {}
+            }
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            let st = VIEWER.with(|v| v.borrow_mut().take());
+            if let Some(Viewer { img: Some(i), .. }) = st {
+                let _ = DeleteObject(i.hbm);
+            }
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}

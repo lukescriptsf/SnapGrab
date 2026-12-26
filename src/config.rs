@@ -1,9 +1,12 @@
+use std::cell::RefCell;
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Action {
     Region,
     RegionLine,
+    RegionPreview,
+    Viewer,
     FullScreen,
     Window,
 }
@@ -37,9 +40,13 @@ notify = true
 # Aktionen:
 #   region      Bereich markieren und Text kopieren
 #   region_line Bereich markieren und Text als eine Zeile kopieren
+#   preview     Bereich markieren und Text in einem Vorschaufenster anzeigen
+#   viewer      Hauptfenster zum Öffnen von Bildern/PDFs anzeigen
 #   fullscreen  Gesamten Bildschirm scannen
 #   window      Aktives Fenster scannen
 hotkey = Ctrl+Shift+X = region
+hotkey = Ctrl+Shift+P = preview
+hotkey = Ctrl+Shift+O = viewer
 hotkey = Ctrl+Shift+L = region_line
 hotkey = Ctrl+Shift+F = fullscreen
 hotkey = Ctrl+Shift+W = window
@@ -61,8 +68,35 @@ pub fn load() -> (Config, Vec<String>) {
         let _ = std::fs::create_dir_all(config_dir());
         let _ = std::fs::write(&path, DEFAULT_CONFIG);
     }
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|_| DEFAULT_CONFIG.to_string());
+    let mut text = std::fs::read_to_string(&path).unwrap_or_else(|_| DEFAULT_CONFIG.to_string());
+    // Migration: ältere Konfigurationen um die neuen Aktionen ergänzen
+    if !text.contains("preview") {
+        text.push_str(
+            "\n# Hinzugefügt in Version 0.2\nhotkey = Ctrl+Shift+P = preview\nhotkey = Ctrl+Shift+O = viewer\n",
+        );
+        let _ = std::fs::write(&path, &text);
+    }
     parse(&text)
+}
+
+thread_local! {
+    static CURRENT: RefCell<Option<Config>> = RefCell::new(None);
+}
+
+pub fn set_current(c: Config) {
+    CURRENT.with(|x| *x.borrow_mut() = Some(c));
+}
+
+pub fn language() -> String {
+    CURRENT.with(|x| x.borrow().as_ref().map(|c| c.language.clone()).unwrap_or_default())
+}
+
+pub fn notify_enabled() -> bool {
+    CURRENT.with(|x| x.borrow().as_ref().map(|c| c.notify).unwrap_or(true))
+}
+
+pub fn hotkey_action(idx: usize) -> Option<Action> {
+    CURRENT.with(|x| x.borrow().as_ref().and_then(|c| c.hotkeys.get(idx).map(|h| h.action)))
 }
 
 pub fn parse(text: &str) -> (Config, Vec<String>) {
@@ -90,6 +124,8 @@ pub fn parse(text: &str) -> (Config, Vec<String>) {
                 let action = match act.trim().to_ascii_lowercase().as_str() {
                     "region" => Action::Region,
                     "region_line" => Action::RegionLine,
+                    "preview" => Action::RegionPreview,
+                    "viewer" => Action::Viewer,
                     "fullscreen" => Action::FullScreen,
                     "window" => Action::Window,
                     other => {

@@ -2,6 +2,7 @@
 //! und meldet das Ergebnis per WM_REGION_DONE an das Hauptfenster.
 
 use crate::capture::{crop, Shot};
+use crate::config::Action;
 use crate::util::WM_REGION_DONE;
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
@@ -17,7 +18,7 @@ pub struct RegionResult {
     pub px: Vec<u8>,
     pub w: i32,
     pub h: i32,
-    pub single_line: bool,
+    pub action: Action,
 }
 
 struct Overlay {
@@ -27,7 +28,7 @@ struct Overlay {
     start: (i32, i32),
     cur: (i32, i32),
     dragging: bool,
-    single_line: bool,
+    action: Action,
     main: isize,
 }
 
@@ -57,7 +58,7 @@ fn union(a: RECT, b: RECT) -> RECT {
     }
 }
 
-pub fn show(shot: Shot, single_line: bool, main: HWND) -> bool {
+pub fn show(shot: Shot, action: Action, main: HWND) -> bool {
     unsafe {
         let (x, y, w, h) = (shot.x, shot.y, shot.w, shot.h);
         let orig = CreateBitmap(w, h, 1, 32, Some(shot.px.as_ptr() as *const c_void));
@@ -81,7 +82,7 @@ pub fn show(shot: Shot, single_line: bool, main: HWND) -> bool {
                 start: (0, 0),
                 cur: (0, 0),
                 dragging: false,
-                single_line,
+                action,
                 main: main.0 as isize,
             });
         });
@@ -160,7 +161,7 @@ fn finish(hwnd: HWND, commit: bool) {
         let (r, b) = (r.min(ov.shot.w), b.min(ov.shot.h));
         if r - l >= 5 && b - t >= 5 {
             let (px, w, h) = crop(&ov.shot, (l, t, r - l, b - t));
-            let res = Box::new(RegionResult { px, w, h, single_line: ov.single_line });
+            let res = Box::new(RegionResult { px, w, h, action: ov.action });
             payload = Box::into_raw(res) as isize;
         }
     }
