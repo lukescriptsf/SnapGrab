@@ -1,7 +1,8 @@
 //! Modernes Einstellungsfenster (Design, OCR-Sprache, Benachrichtigungen, Autostart, Shortcuts).
 
 use crate::config::{self, Action, ThemeMode};
-use crate::theme;
+use crate::theme::{self, s};
+use crate::tray;
 use crate::util::*;
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
@@ -119,10 +120,13 @@ pub fn open(main: HWND) {
             Err(_) => return,
         };
         if !REGISTERED.with(|r| r.get()) {
+            let ico = tray::make_icon();
             let wc = WNDCLASSEXW {
                 cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
                 lpfnWndProc: Some(wndproc),
                 hInstance: hinst,
+                hIcon: ico,
+                hIconSm: ico,
                 hCursor: LoadCursorW(HINSTANCE::default(), IDC_ARROW).unwrap_or_default(),
                 hbrBackground: HBRUSH::default(),
                 lpszClassName: w!("SnapGrabSettings"),
@@ -132,8 +136,8 @@ pub fn open(main: HWND) {
             REGISTERED.with(|r| r.set(true));
         }
 
-        let ww = 660;
-        let wh = 610;
+        let ww = s(660).min(GetSystemMetrics(SM_CXSCREEN) - 40);
+        let wh = s(610).min(GetSystemMetrics(SM_CYSCREEN) - 60);
         let x = (GetSystemMetrics(SM_CXSCREEN) - ww) / 2;
         let y = (GetSystemMetrics(SM_CYSCREEN) - wh) / 2;
         let Ok(hwnd) = CreateWindowExW(
@@ -221,15 +225,15 @@ fn client(hwnd: HWND) -> RECT {
 }
 
 fn card1_rect(cw: i32) -> RECT {
-    RECT { left: PAD, top: PAD + HEADER_H, right: cw - PAD, bottom: PAD + HEADER_H + CARD1_H }
+    RECT { left: s(PAD), top: s(PAD + HEADER_H), right: cw - s(PAD), bottom: s(PAD + HEADER_H + CARD1_H) }
 }
 
 fn card2_rect(cw: i32, ch: i32) -> RECT {
-    RECT { left: PAD, top: PAD + HEADER_H + CARD1_H + 14, right: cw - PAD, bottom: ch - BAR_H - 6 }
+    RECT { left: s(PAD), top: s(PAD + HEADER_H + CARD1_H + 14), right: cw - s(PAD), bottom: ch - s(BAR_H + 6) }
 }
 
 fn lang_box_rect(c1: RECT) -> RECT {
-    RECT { left: c1.left + 20, top: c1.top + 104, right: c1.left + 280, bottom: c1.top + 136 }
+    RECT { left: c1.left + s(20), top: c1.top + s(104), right: c1.left + s(280), bottom: c1.top + s(136) }
 }
 
 fn layout(hwnd: HWND) {
@@ -239,25 +243,25 @@ fn layout(hwnd: HWND) {
     let rc = client(hwnd);
     let (cw, ch) = (rc.right, rc.bottom);
     let c1 = card1_rect(cw);
-    let ty = c1.top + 42;
-    mv(k.t_sys, c1.left + 20, ty, 96, 34);
-    mv(k.t_light, c1.left + 124, ty, 96, 34);
-    mv(k.t_dark, c1.left + 228, ty, 96, 34);
+    let ty = c1.top + s(42);
+    mv(k.t_sys, c1.left + s(20), ty, s(96), s(34));
+    mv(k.t_light, c1.left + s(124), ty, s(96), s(34));
+    mv(k.t_dark, c1.left + s(228), ty, s(96), s(34));
     let lb = lang_box_rect(c1);
-    mv(k.lang, lb.left + 10, lb.top + 6, lb.right - lb.left - 20, 22);
-    mv(k.notify, c1.left + 20, c1.top + 148, (c1.right - c1.left - 40).max(200), 26);
-    mv(k.autostart, c1.left + 20, c1.top + 178, (c1.right - c1.left - 40).max(200), 26);
+    mv(k.lang, lb.left + s(10), lb.top + s(6), lb.right - lb.left - s(20), s(22));
+    mv(k.notify, c1.left + s(20), c1.top + s(148), (c1.right - c1.left - s(40)).max(s(200)), s(26));
+    mv(k.autostart, c1.left + s(20), c1.top + s(178), (c1.right - c1.left - s(40)).max(s(200)), s(26));
 
     let c2 = card2_rect(cw, ch);
-    let hk = RECT { left: c2.left + 14, top: c2.top + 38, right: c2.right - 14, bottom: c2.bottom - 54 };
-    mv(k.hotkeys, hk.left + 10, hk.top + 8, (hk.right - hk.left - 20).max(140), (hk.bottom - hk.top - 16).max(40));
-    let by2 = c2.bottom - 46;
-    mv(k.open_cfg, c2.left + 20, by2, 214, 34);
-    mv(k.reload, c2.left + 244, by2, 108, 34);
+    let hk = RECT { left: c2.left + s(14), top: c2.top + s(38), right: c2.right - s(14), bottom: c2.bottom - s(54) };
+    mv(k.hotkeys, hk.left + s(10), hk.top + s(8), (hk.right - hk.left - s(20)).max(s(140)), (hk.bottom - hk.top - s(16)).max(s(40)));
+    let by2 = c2.bottom - s(46);
+    mv(k.open_cfg, c2.left + s(20), by2, s(224), s(34));
+    mv(k.reload, c2.left + s(254), by2, s(108), s(34));
 
-    let by = ch - BAR_H + 10;
-    mv(k.save, cw - PAD - 118, by, 118, 36);
-    mv(k.cancel, cw - PAD - 246, by, 118, 36);
+    let by = ch - s(BAR_H) + s(10);
+    mv(k.save, cw - s(PAD + 118), by, s(118), s(36));
+    mv(k.cancel, cw - s(PAD + 246), by, s(118), s(36));
 }
 
 fn select_theme(mode: ThemeMode) {
@@ -305,8 +309,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_GETMINMAXINFO => {
             let mi = lparam.0 as *mut MINMAXINFO;
-            (*mi).ptMinTrackSize.x = 560;
-            (*mi).ptMinTrackSize.y = 540;
+            (*mi).ptMinTrackSize.x = s(560);
+            (*mi).ptMinTrackSize.y = s(540);
             LRESULT(0)
         }
         WM_PAINT => {
@@ -315,14 +319,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let rc = client(hwnd);
             let p = theme::palette();
 
-            let title_rc = RECT { left: PAD, top: PAD - 2, right: rc.right - PAD, bottom: PAD + HEADER_H - 4 };
+            let title_rc = RECT { left: s(PAD), top: s(PAD - 2), right: rc.right - s(PAD), bottom: s(PAD + HEADER_H - 4) };
             theme::draw_text_left(hdc, title_rc, "Einstellungen", p.accent, theme::font_title(), true);
 
             let c1 = card1_rect(rc.right);
             theme::draw_card(hdc, c1, false, 16);
             theme::draw_text_left(
                 hdc,
-                RECT { left: c1.left + 20, top: c1.top + 14, right: c1.right - 20, bottom: c1.top + 36 },
+                RECT { left: c1.left + s(20), top: c1.top + s(14), right: c1.right - s(20), bottom: c1.top + s(36) },
                 "Design",
                 p.muted,
                 theme::font_bold(),
@@ -330,7 +334,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             );
             theme::draw_text_left(
                 hdc,
-                RECT { left: c1.left + 20, top: c1.top + 82, right: c1.right - 20, bottom: c1.top + 102 },
+                RECT { left: c1.left + s(20), top: c1.top + s(82), right: c1.right - s(20), bottom: c1.top + s(102) },
                 "OCR-Sprache (z. B. de, en-US, leer = Windows-Standard)",
                 p.muted,
                 theme::font_small(),
@@ -342,13 +346,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             theme::draw_card(hdc, c2, false, 16);
             theme::draw_text_left(
                 hdc,
-                RECT { left: c2.left + 20, top: c2.top + 14, right: c2.right - 20, bottom: c2.top + 36 },
+                RECT { left: c2.left + s(20), top: c2.top + s(14), right: c2.right - s(20), bottom: c2.top + s(36) },
                 "Aktive Shortcuts (in config.txt anpassbar)",
                 p.muted,
                 theme::font_bold(),
                 true,
             );
-            let hk = RECT { left: c2.left + 14, top: c2.top + 38, right: c2.right - 14, bottom: c2.bottom - 54 };
+            let hk = RECT { left: c2.left + s(14), top: c2.top + s(38), right: c2.right - s(14), bottom: c2.bottom - s(54) };
             theme::draw_card(hdc, hk, true, 12);
 
             let _ = EndPaint(hwnd, &ps);

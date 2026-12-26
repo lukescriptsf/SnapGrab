@@ -7,7 +7,8 @@ use crate::docs::{self, Pdf, Pixels};
 use crate::gfx::{draw_fit, fit, make_bitmap};
 use crate::job::{self, Target};
 use crate::settings;
-use crate::theme;
+use crate::theme::{self, s};
+use crate::tray;
 use crate::util::*;
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
@@ -98,10 +99,10 @@ fn mv(hw: isize, x: i32, y: i32, w: i32, hh: i32) {
     }
 }
 
-fn set_status(hwnd: HWND, s: &str) {
-    with(|v| v.status = s.to_string());
+fn set_status(hwnd: HWND, s_txt: &str) {
+    with(|v| v.status = s_txt.to_string());
     let rc = client(hwnd);
-    let st = RECT { left: PAD, top: rc.bottom - STATUS_H - 4, right: rc.right - PAD, bottom: rc.bottom };
+    let st = RECT { left: s(PAD), top: rc.bottom - s(STATUS_H + 4), right: rc.right - s(PAD), bottom: rc.bottom };
     unsafe {
         let _ = InvalidateRect(hwnd, Some(&st), TRUE);
     }
@@ -134,10 +135,13 @@ pub fn open(main: HWND) {
             Err(_) => return,
         };
         if !REGISTERED.with(|r| r.get()) {
+            let ico = tray::make_icon();
             let wc = WNDCLASSEXW {
                 cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
                 lpfnWndProc: Some(wndproc),
                 hInstance: hinst,
+                hIcon: ico,
+                hIconSm: ico,
                 hCursor: LoadCursorW(HINSTANCE::default(), IDC_ARROW).unwrap_or_default(),
                 hbrBackground: HBRUSH::default(),
                 lpszClassName: w!("SnapGrabViewer"),
@@ -146,6 +150,8 @@ pub fn open(main: HWND) {
             RegisterClassExW(&wc);
             REGISTERED.with(|r| r.set(true));
         }
+        let ww = s(1220).min(GetSystemMetrics(SM_CXSCREEN) - 40);
+        let wh = s(760).min(GetSystemMetrics(SM_CYSCREEN) - 60);
         let Ok(hwnd) = CreateWindowExW(
             WS_EX_ACCEPTFILES,
             w!("SnapGrabViewer"),
@@ -153,8 +159,8 @@ pub fn open(main: HWND) {
             WS_OVERLAPPEDWINDOW,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            1220,
-            760,
+            ww,
+            wh,
             HWND::default(),
             HMENU::default(),
             hinst,
@@ -230,25 +236,26 @@ fn client(hwnd: HWND) -> RECT {
 fn pic_card_rect(hwnd: HWND) -> RECT {
     let rc = client(hwnd);
     RECT {
-        left: PAD,
-        top: PAD + HEADER_H,
-        right: (rc.right - PAD - RIGHT_W - 14).max(PAD + 200),
-        bottom: (rc.bottom - STATUS_H - 10).max(PAD + HEADER_H + 100),
+        left: s(PAD),
+        top: s(PAD + HEADER_H),
+        right: (rc.right - s(PAD + RIGHT_W + 14)).max(s(PAD + 200)),
+        bottom: (rc.bottom - s(STATUS_H + 10)).max(s(PAD + HEADER_H + 100)),
     }
 }
 
 fn image_rect(hwnd: HWND) -> RECT {
     let c = pic_card_rect(hwnd);
-    RECT { left: c.left + 8, top: c.top + 8, right: c.right - 8, bottom: c.bottom - 8 }
+    let pad = s(8);
+    RECT { left: c.left + pad, top: c.top + pad, right: c.right - pad, bottom: c.bottom - pad }
 }
 
 fn edit_card_rect(hwnd: HWND) -> RECT {
     let rc = client(hwnd);
     RECT {
-        left: rc.right - PAD - RIGHT_W,
-        top: PAD + HEADER_H,
-        right: rc.right - PAD,
-        bottom: (rc.bottom - STATUS_H - BAR_H - 8).max(PAD + HEADER_H + 80),
+        left: rc.right - s(PAD + RIGHT_W),
+        top: s(PAD + HEADER_H),
+        right: rc.right - s(PAD),
+        bottom: (rc.bottom - s(STATUS_H + BAR_H + 8)).max(s(PAD + HEADER_H + 80)),
     }
 }
 
@@ -256,25 +263,26 @@ fn layout(hwnd: HWND) {
     let Some(k) = with(|v| v.kids) else { return };
     let rc = client(hwnd);
     let cw = rc.right;
-    let hy = PAD + 6;
-    let hx = PAD + 148;
-    mv(k.open, hx, hy, 108, 36);
-    mv(k.whole, hx + 118, hy, 184, 36);
-    mv(k.prev, hx + 314, hy, 38, 36);
-    mv(k.next, hx + 358, hy, 38, 36);
-    mv(k.page, hx + 406, hy, 130, 36);
-    mv(k.settings, cw - PAD - 134, hy, 134, 36);
+    let hy = s(PAD + 6);
+    let hx = s(PAD + 156);
+    let bh = s(36);
+    mv(k.open, hx, hy, s(108), bh);
+    mv(k.whole, hx + s(118), hy, s(192), bh);
+    mv(k.prev, hx + s(320), hy, s(38), bh);
+    mv(k.next, hx + s(364), hy, s(38), bh);
+    mv(k.page, hx + s(412), hy, s(130), bh);
+    mv(k.settings, cw - s(PAD + 138), hy, s(138), bh);
 
     let ec = edit_card_rect(hwnd);
-    mv(k.edit, ec.left + 14, ec.top + 12, ec.right - ec.left - 24, ec.bottom - ec.top - 24);
+    mv(k.edit, ec.left + s(14), ec.top + s(12), ec.right - ec.left - s(24), ec.bottom - ec.top - s(24));
     let rx = ec.left;
-    let y1 = ec.bottom + 12;
-    mv(k.single, rx, y1, 150, 26);
-    mv(k.append, rx + 162, y1, 130, 26);
-    let y2 = y1 + 34;
-    mv(k.copy_all, rx, y2, 138, 36);
-    mv(k.copy_sel, rx + 148, y2, 152, 36);
-    mv(k.clear, rx + 310, y2, 92, 36);
+    let y1 = ec.bottom + s(12);
+    mv(k.single, rx, y1, s(156), s(26));
+    mv(k.append, rx + s(168), y1, s(130), s(26));
+    let y2 = y1 + s(34);
+    mv(k.copy_all, rx, y2, s(140), bh);
+    mv(k.copy_sel, rx + s(150), y2, s(154), bh);
+    mv(k.clear, rx + s(314), y2, s(92), bh);
 }
 
 fn invalidate_image(hwnd: HWND) {
@@ -499,8 +507,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_GETMINMAXINFO => {
             let mi = lparam.0 as *mut MINMAXINFO;
-            (*mi).ptMinTrackSize.x = 960;
-            (*mi).ptMinTrackSize.y = 520;
+            (*mi).ptMinTrackSize.x = s(960);
+            (*mi).ptMinTrackSize.y = s(520);
             LRESULT(0)
         }
         WM_PAINT => {
@@ -510,7 +518,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let p = theme::palette();
 
             // Kopf-Titel
-            let title_rc = RECT { left: PAD, top: PAD, right: PAD + 140, bottom: PAD + 48 };
+            let title_rc = RECT { left: s(PAD), top: s(PAD), right: s(PAD + 150), bottom: s(PAD + 48) };
             theme::draw_text_left(hdc, title_rc, "SnapGrab", p.accent, theme::font_title(), true);
 
             // Karten
@@ -546,7 +554,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 }
             });
             if bmp.is_none() {
-                let ph = RECT { left: r.left + 28, top: r.top + 28, right: r.right - 28, bottom: r.top + 96 };
+                let ph = RECT { left: r.left + s(28), top: r.top + s(28), right: r.right - s(28), bottom: r.top + s(110) };
                 theme::draw_text_left(
                     hdc,
                     ph,
@@ -559,7 +567,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 
             // Statuszeile
             let status = with(|v| v.status.clone()).unwrap_or_default();
-            let st_rc = RECT { left: PAD, top: rc.bottom - STATUS_H - 4, right: rc.right - PAD, bottom: rc.bottom - 4 };
+            let st_rc = RECT { left: s(PAD), top: rc.bottom - s(STATUS_H + 4), right: rc.right - s(PAD), bottom: rc.bottom - s(4) };
             theme::draw_text_left(hdc, st_rc, &status, p.muted, theme::font_small(), true);
 
             let _ = EndPaint(hwnd, &ps);

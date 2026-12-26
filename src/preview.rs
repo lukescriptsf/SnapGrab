@@ -1,7 +1,8 @@
 //! Vorschaufenster: zeigt den markierten Ausschnitt und den erkannten Text (markier- und kopierbar).
 
 use crate::gfx::{draw_fit, make_bitmap};
-use crate::theme;
+use crate::theme::{self, s};
+use crate::tray;
 use crate::util::*;
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
@@ -67,10 +68,13 @@ pub fn show(thumb: Option<(Vec<u8>, i32, i32)>, text: &str) {
             Err(_) => return,
         };
         if !REGISTERED.with(|r| r.get()) {
+            let ico = tray::make_icon();
             let wc = WNDCLASSEXW {
                 cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
                 lpfnWndProc: Some(wndproc),
                 hInstance: hinst,
+                hIcon: ico,
+                hIconSm: ico,
                 hCursor: LoadCursorW(HINSTANCE::default(), IDC_ARROW).unwrap_or_default(),
                 hbrBackground: HBRUSH::default(),
                 lpszClassName: w!("SnapGrabPreview"),
@@ -80,8 +84,10 @@ pub fn show(thumb: Option<(Vec<u8>, i32, i32)>, text: &str) {
             REGISTERED.with(|r| r.set(true));
         }
 
-        let x = (GetSystemMetrics(SM_CXSCREEN) - 700) / 2;
-        let y = (GetSystemMetrics(SM_CYSCREEN) - 640) / 2;
+        let ww = s(700).min(GetSystemMetrics(SM_CXSCREEN) - 40);
+        let wh = s(640).min(GetSystemMetrics(SM_CYSCREEN) - 60);
+        let x = (GetSystemMetrics(SM_CXSCREEN) - ww) / 2;
+        let y = (GetSystemMetrics(SM_CYSCREEN) - wh) / 2;
         let Ok(hwnd) = CreateWindowExW(
             WS_EX_TOPMOST,
             w!("SnapGrabPreview"),
@@ -89,8 +95,8 @@ pub fn show(thumb: Option<(Vec<u8>, i32, i32)>, text: &str) {
             WS_OVERLAPPEDWINDOW,
             x.max(0),
             y.max(0),
-            700,
-            640,
+            ww,
+            wh,
             HWND::default(),
             HMENU::default(),
             hinst,
@@ -151,12 +157,12 @@ fn mv(hw: isize, x: i32, y: i32, w: i32, hh: i32) {
 }
 
 fn thumb_card_rect(cw: i32) -> RECT {
-    RECT { left: PAD, top: PAD + HEADER_H, right: cw - PAD, bottom: PAD + HEADER_H + THUMB_H }
+    RECT { left: s(PAD), top: s(PAD + HEADER_H), right: cw - s(PAD), bottom: s(PAD + HEADER_H + THUMB_H) }
 }
 
 fn edit_card_rect(cw: i32, ch: i32) -> RECT {
-    let top = PAD + HEADER_H + THUMB_H + 12;
-    RECT { left: PAD, top, right: cw - PAD, bottom: ch - BAR_H }
+    let top = s(PAD + HEADER_H + THUMB_H + 12);
+    RECT { left: s(PAD), top, right: cw - s(PAD), bottom: ch - s(BAR_H) }
 }
 
 fn layout(hwnd: HWND) {
@@ -170,26 +176,27 @@ fn layout(hwnd: HWND) {
     }
     let (cw, ch) = (rc.right, rc.bottom);
     let ec = edit_card_rect(cw, ch);
-    mv(edit, ec.left + 14, ec.top + 12, ec.right - ec.left - 24, ec.bottom - ec.top - 24);
-    let y = ch - BAR_H + 10;
-    mv(kids[0], PAD, y, 134, 36);
-    mv(kids[1], PAD + 144, y, 146, 36);
-    mv(kids[2], PAD + 300, y, 100, 36);
-    mv(chk, PAD + 414, y + 4, 150, 28);
+    mv(edit, ec.left + s(14), ec.top + s(12), ec.right - ec.left - s(24), ec.bottom - ec.top - s(24));
+    let y = ch - s(BAR_H) + s(10);
+    let bh = s(36);
+    mv(kids[0], s(PAD), y, s(134), bh);
+    mv(kids[1], s(PAD + 144), y, s(146), bh);
+    mv(kids[2], s(PAD + 300), y, s(100), bh);
+    mv(chk, s(PAD + 414), y + s(4), s(156), s(28));
 }
 
-fn set_status(hwnd: HWND, s: &str) {
+fn set_status(hwnd: HWND, st_txt: &str) {
     PREVIEW.with(|p| {
         if let Ok(mut g) = p.try_borrow_mut() {
             if let Some(pv) = g.as_mut() {
-                pv.status = s.to_string();
+                pv.status = st_txt.to_string();
             }
         }
     });
     let mut rc = RECT::default();
     unsafe {
         let _ = GetClientRect(hwnd, &mut rc);
-        let st = RECT { left: PAD + 560, top: rc.bottom - BAR_H, right: rc.right - PAD, bottom: rc.bottom };
+        let st = RECT { left: s(PAD + 560), top: rc.bottom - s(BAR_H), right: rc.right - s(PAD), bottom: rc.bottom };
         let _ = InvalidateRect(hwnd, Some(&st), TRUE);
     }
 }
@@ -221,8 +228,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_GETMINMAXINFO => {
             let mi = lparam.0 as *mut MINMAXINFO;
-            (*mi).ptMinTrackSize.x = 540;
-            (*mi).ptMinTrackSize.y = 440;
+            (*mi).ptMinTrackSize.x = s(540);
+            (*mi).ptMinTrackSize.y = s(440);
             LRESULT(0)
         }
         WM_PAINT => {
@@ -232,13 +239,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let _ = GetClientRect(hwnd, &mut rc);
             let p = theme::palette();
 
-            let title_rc = RECT { left: PAD, top: PAD - 2, right: rc.right - PAD, bottom: PAD + HEADER_H - 4 };
+            let title_rc = RECT { left: s(PAD), top: s(PAD - 2), right: rc.right - s(PAD), bottom: s(PAD + HEADER_H - 4) };
             theme::draw_text_left(hdc, title_rc, "Vorschau", p.accent, theme::font_title(), true);
 
             let tc = thumb_card_rect(rc.right);
             theme::draw_card(hdc, tc, false, 16);
             let thumb = PREVIEW.with(|pv| pv.try_borrow().ok().and_then(|g| g.as_ref().and_then(|x| x.thumb)));
-            let area = RECT { left: tc.left + 10, top: tc.top + 10, right: tc.right - 10, bottom: tc.bottom - 10 };
+            let tp = s(10);
+            let area = RECT { left: tc.left + tp, top: tc.top + tp, right: tc.right - tp, bottom: tc.bottom - tp };
             draw_fit(hdc, thumb, area, p.card, &|_| {});
 
             let ec = edit_card_rect(rc.right, rc.bottom);
@@ -247,12 +255,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let status = PREVIEW.with(|pv| {
                 pv.try_borrow().ok().and_then(|g| g.as_ref().map(|x| x.status.clone())).unwrap_or_default()
             });
-            if !status.is_empty() && rc.right > PAD + 570 {
+            if !status.is_empty() && rc.right > s(PAD + 570) {
                 let st_rc = RECT {
-                    left: PAD + 566,
-                    top: rc.bottom - BAR_H + 10,
-                    right: rc.right - PAD,
-                    bottom: rc.bottom - BAR_H + 46,
+                    left: s(PAD + 566),
+                    top: rc.bottom - s(BAR_H) + s(10),
+                    right: rc.right - s(PAD),
+                    bottom: rc.bottom - s(BAR_H) + s(46),
                 };
                 theme::draw_text_left(hdc, st_rc, &status, p.accent2, theme::font_small(), true);
             }

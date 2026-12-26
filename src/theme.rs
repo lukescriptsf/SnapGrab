@@ -12,7 +12,10 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_DISABLED, ODS_SELECTED};
-use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+use windows::Win32::UI::HiDpi::{GetDpiForSystem, SystemParametersInfoForDpi};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetClientRect, NONCLIENTMETRICSW, SPI_GETNONCLIENTMETRICS,
+};
 
 /// RGB -> Win32 COLORREF (0x00BBGGRR).
 pub const fn rgb(r: u8, g: u8, b: u8) -> u32 {
@@ -136,6 +139,40 @@ pub fn palette() -> Palette {
     if is_dark() { DARK } else { LIGHT }
 }
 
+/// Aktuelle System-DPI (96 = 100%, 144 = 150%, 192 = 200%).
+pub fn dpi() -> u32 {
+    unsafe { GetDpiForSystem().max(96) }
+}
+
+/// Skaliert eine logische Pixelgröße (Basis 96 DPI) auf echte Fensterpixel.
+pub fn s(px: i32) -> i32 {
+    ((px as f32) * (dpi() as f32 / 96.0)).round() as i32
+}
+
+fn system_message_font_height() -> i32 {
+    let d = dpi();
+    let mut ncm = NONCLIENTMETRICSW::default();
+    ncm.cbSize = std::mem::size_of::<NONCLIENTMETRICSW>() as u32;
+    let ok = unsafe {
+        SystemParametersInfoForDpi(
+            SPI_GETNONCLIENTMETRICS.0,
+            ncm.cbSize,
+            Some(&mut ncm as *mut NONCLIENTMETRICSW as *mut c_void),
+            0,
+            d,
+        )
+        .is_ok()
+    };
+    if ok && ncm.lfMessageFont.lfHeight != 0 {
+        // Negative Werte = Zeichenhöhe (erwünscht), positive = Zellenhöhe -> umrechnen
+        let h = ncm.lfMessageFont.lfHeight;
+        let base = if h < 0 { h } else { -((h as f32 * 0.85).round() as i32) };
+        // Etwas luftiger für moderne Buttons/Labels, aber direkt an Windows gekoppelt
+        return (base as f32 * 1.15).round() as i32;
+    }
+    -s(16)
+}
+
 fn make_font(height: i32, weight: i32, face: windows::core::PCWSTR) -> HFONT {
     unsafe {
         CreateFontW(
@@ -161,12 +198,15 @@ fn with_fonts<R>(f: impl FnOnce(&Fonts) -> R) -> R {
     FONTS.with(|slot| {
         let mut g = slot.borrow_mut();
         if g.is_none() {
+            let base = system_message_font_height();
+            let title_h = ((base as f32) * 1.65).round() as i32;
+            let small_h = ((base as f32) * 0.88).round() as i32;
             *g = Some(Fonts {
-                ui: make_font(-15, FW_NORMAL.0 as i32, w!("Segoe UI")),
-                bold: make_font(-15, FW_SEMIBOLD.0 as i32, w!("Segoe UI")),
-                title: make_font(-25, FW_SEMIBOLD.0 as i32, w!("Segoe UI")),
-                small: make_font(-13, FW_NORMAL.0 as i32, w!("Segoe UI")),
-                mono: make_font(-15, FW_NORMAL.0 as i32, w!("Consolas")),
+                ui: make_font(base, FW_NORMAL.0 as i32, w!("Segoe UI")),
+                bold: make_font(base, FW_SEMIBOLD.0 as i32, w!("Segoe UI")),
+                title: make_font(title_h, FW_SEMIBOLD.0 as i32, w!("Segoe UI")),
+                small: make_font(small_h, FW_NORMAL.0 as i32, w!("Segoe UI")),
+                mono: make_font(base, FW_NORMAL.0 as i32, w!("Consolas")),
             });
         }
         f(g.as_ref().unwrap())
@@ -276,12 +316,13 @@ pub fn erase_bg(hwnd: HWND, hdc: HDC) -> LRESULT {
 
 pub fn draw_card(hdc: HDC, r: RECT, input: bool, radius: i32) {
     let p = palette();
+    let rad = s(radius);
     unsafe {
         let fill = CreateSolidBrush(COLORREF(if input { p.input_bg } else { p.card }));
         let pen = CreatePen(PS_SOLID, 1, COLORREF(p.border));
         let ob = SelectObject(hdc, fill);
         let op = SelectObject(hdc, pen);
-        let _ = RoundRect(hdc, r.left, r.top, r.right, r.bottom, radius, radius);
+        let _ = RoundRect(hdc, r.left, r.top, r.right, r.bottom, rad, rad);
         SelectObject(hdc, op);
         SelectObject(hdc, ob);
         let _ = DeleteObject(pen);
@@ -373,7 +414,7 @@ pub fn draw_button(dis: &DRAWITEMSTRUCT, primary: bool, parent_bg: u32) {
             } else {
                 (p.accent, p.accent2)
             };
-            let rgn = CreateRoundRectRgn(rc.left, rc.top, rc.right + 1, rc.bottom + 1, 20, 20);
+            let rgn = CreateRoundRectRgn(rc.left, rc.top, rc.right + 1, rc.bottom + 1, s(20), s(20));
             SelectClipRgn(hdc, rgn);
             fill_h_gradient(hdc, rc, c1, c2);
             SelectClipRgn(hdc, HRGN::default());
@@ -386,7 +427,7 @@ pub fn draw_button(dis: &DRAWITEMSTRUCT, primary: bool, parent_bg: u32) {
             let pen = CreatePen(PS_SOLID, 1, COLORREF(border_col));
             let ob = SelectObject(hdc, fill);
             let op = SelectObject(hdc, pen);
-            let _ = RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, 18, 18);
+            let _ = RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, s(18), s(18));
             SelectObject(hdc, op);
             SelectObject(hdc, ob);
             let _ = DeleteObject(pen);
@@ -409,8 +450,8 @@ pub fn draw_toggle(dis: &DRAWITEMSTRUCT, checked: bool, parent_bg: u32) {
         let _ = FillRect(hdc, &rc, bg_br);
         let _ = DeleteObject(bg_br);
 
-        let sw = 40;
-        let sh = 22;
+        let sw = s(40);
+        let sh = s(22);
         let sy = rc.top + (rc.bottom - rc.top - sh) / 2;
         let pill = RECT { left: rc.left, top: sy, right: rc.left + sw, bottom: sy + sh };
 
@@ -433,9 +474,10 @@ pub fn draw_toggle(dis: &DRAWITEMSTRUCT, checked: bool, parent_bg: u32) {
         }
 
         // Weißer Knopf
-        let kd = 16;
+        let kd = s(16);
         let ky = sy + (sh - kd) / 2;
-        let kx = if checked { pill.right - kd - 3 } else { pill.left + 3 };
+        let pad = s(3);
+        let kx = if checked { pill.right - kd - pad } else { pill.left + pad };
         let knob = CreateSolidBrush(COLORREF(rgb(255, 255, 255)));
         let no_pen = CreatePen(PS_NULL, 0, COLORREF(0));
         let ob = SelectObject(hdc, knob);
@@ -446,7 +488,7 @@ pub fn draw_toggle(dis: &DRAWITEMSTRUCT, checked: bool, parent_bg: u32) {
         let _ = DeleteObject(no_pen);
         let _ = DeleteObject(knob);
 
-        let text_rc = RECT { left: pill.right + 10, top: rc.top, right: rc.right, bottom: rc.bottom };
+        let text_rc = RECT { left: pill.right + s(10), top: rc.top, right: rc.right, bottom: rc.bottom };
         draw_text_left(hdc, text_rc, &text, p.text, font_ui(), true);
     }
 }

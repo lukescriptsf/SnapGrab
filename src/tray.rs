@@ -22,31 +22,13 @@ pub const ID_THEME_SYSTEM: usize = 12;
 pub const ID_THEME_LIGHT: usize = 13;
 pub const ID_THEME_DARK: usize = 14;
 
-/// Erzeugt ein 32x32-Icon (blaues Quadrat mit weißem „T“) ohne externe Ressourcen.
+/// Lädt das eingebettete SnapGrab-Logo (32×32 BGRA) für Tray-Symbol und Fenster-Titelleiste.
 pub fn make_icon() -> HICON {
     const N: usize = 32;
-    let mut xor = vec![0u8; N * N * 4];
-    let and = vec![0u8; N * N / 8];
-    for y in 0..N {
-        for x in 0..N {
-            let i = (y * N + x) * 4;
-            let cx = x.min(N - 1 - x) as i32;
-            let cy = y.min(N - 1 - y) as i32;
-            let inside = !(cx < 4 && cy < 4 && (4 - cx) * (4 - cx) + (4 - cy) * (4 - cy) > 16);
-            if !inside {
-                continue; // transparent
-            }
-            let bar = (8..13).contains(&y) && (7..25).contains(&x);
-            let stem = (13..26).contains(&y) && (14..18).contains(&x);
-            let (b, g, r) = if bar || stem { (255, 255, 255) } else { (0xEB, 0x63, 0x42) };
-            xor[i] = b;
-            xor[i + 1] = g;
-            xor[i + 2] = r;
-            xor[i + 3] = 255;
-        }
-    }
+    const BGRA: &[u8] = include_bytes!("../assets/icon_32.bgra");
+    let and = [0u8; N * N / 8];
     unsafe {
-        CreateIcon(HINSTANCE::default(), N as i32, N as i32, 1, 32, and.as_ptr(), xor.as_ptr())
+        CreateIcon(HINSTANCE::default(), N as i32, N as i32, 1, 32, and.as_ptr(), BGRA.as_ptr())
             .unwrap_or_else(|_| LoadIconW(HINSTANCE::default(), IDI_APPLICATION).unwrap_or_default())
     }
 }
